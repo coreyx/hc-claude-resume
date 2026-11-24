@@ -65,7 +65,7 @@ None at this time. Decisions made during review:
 ### Resume on recovered shell
 
 #### [NEW] `hc-claude-resume.ps1`
-- [ ] **TASK-3:** Add `Get-HcClaudeResumeDecision -Terminal <record> -ProcessId <int> -Environment <hashtable>`. It is a pure function with no `hc` calls or side effects, so it can be tested without launching Claude. It returns `@{ Action = 'resume' | 'skip' | 'clear'; Reason; SessionId; Cwd }`:
+- [x] **TASK-3:** Add `Get-HcClaudeResumeDecision -Terminal <record> -ProcessId <int> -Environment <hashtable>`. It is a pure function with no `hc` calls or side effects, so it can be tested without launching Claude. It returns `@{ Action = 'resume' | 'skip' | 'clear'; Reason; SessionId; Cwd }`:
   - **skip** when any of these hold: `HC_CLAUDE_RESUME` is `0`; `CLAUDECODE` is set (a shell spawned by Claude); `Terminal.pid` isn't `ProcessId` (a nested shell); there's no `claude.session` label.
   - **clear** when the session id is malformed, or when `claude.cwd` or `claude.transcript` no longer exists.
   - **resume** otherwise.

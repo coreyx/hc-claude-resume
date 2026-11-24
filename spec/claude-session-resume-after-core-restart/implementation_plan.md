@@ -58,7 +58,7 @@ None at this time. Decisions made during review:
   - Walk the process tree up from `$PID` using `Win32_Process.ParentProcessId`, for at most 8 levels. The first `claude.exe` found is this session. Continue only while no second `claude.exe` appears. Label only if that walk reaches the terminal's `pid`, and only if this `claude.exe`'s `CommandLine` contains neither `-p` nor `--print`.
   - Then run `hc label $env:HC_TERMINAL_ID claude.session=<session_id> claude.cwd=<cwd> claude.transcript=<transcript_path>`.
   - Always exit 0. Append one line per decision or error to `hook.log` beside the script, trimmed to its last 200 lines.
-- [ ] **TASK-2:** Handle `SessionEnd`, so a session you ended yourself is never brought back.
+- [x] **TASK-2:** Handle `SessionEnd`, so a session you ended yourself is never brought back.
   - Clear the labels with `hc label $env:HC_TERMINAL_ID claude.session= claude.cwd= claude.transcript=` only when `reason` is `prompt_input_exit` or `logout`, and the terminal's current `claude.session` equals this payload's `session_id`.
   - Leave the labels alone for `clear`, because the `SessionStart` that follows overwrites them, and for `other` or anything unknown, because the core killing Claude must not count as an exit.
 

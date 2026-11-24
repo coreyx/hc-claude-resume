@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-    Claude Code hook that records the running Claude session on its herdr-core terminal.
+    Claude Code hook that records the running Claude session on its herdr-core terminal,
+    and forgets it when the user ends the session.
 
 .DESCRIPTION
     herdr-core gives a recovered terminal a fresh shell and never reruns the program
@@ -8,7 +9,8 @@
     runs on Claude Code's SessionStart event and writes the session id, working
     folder and transcript path onto the terminal as labels (claude.session,
     claude.cwd, claude.transcript). herdr-core keeps labels across recovery, which
-    lets hc-claude-resume.ps1 resume the session in the recovered shell.
+    lets hc-claude-resume.ps1 resume the session in the recovered shell. On
+    SessionEnd it clears those labels when the user quit Claude deliberately.
 
     Only a Claude started directly in the terminal's root shell is recorded. The
     hook never writes to stdout, because Claude Code adds SessionStart stdout to the
@@ -173,6 +175,47 @@ function Invoke-SessionStart {
     }
 }
 
+<#
+.SYNOPSIS
+    Handles SessionEnd: forgets the session when the user ended it on purpose.
+.DESCRIPTION
+    Only prompt_input_exit (/exit, Ctrl+D) and logout count as a deliberate end.
+    'clear' is followed by a SessionStart that overwrites the labels anyway, and
+    'other' (or any reason added later) is what Claude reports when herdr-core
+    kills it on stop, which is exactly the case resume exists for.
+    The labels are cleared only when they still name this session, so a nested or
+    earlier Claude ending can never erase the pane's current session.
+#>
+function Invoke-SessionEnd {
+    param([Parameter(Mandatory)]$Payload)
+    $terminalId = $env:HC_TERMINAL_ID
+    $sessionId = [string]$Payload.session_id
+    $reason = [string]$Payload.reason
+
+    if ($reason -notin @('prompt_input_exit', 'logout')) {
+        Write-HookLog "SessionEnd $sessionId kept labels (reason=$reason)"
+        return
+    }
+
+    $terminal = Get-HcTerminal -TerminalId $terminalId
+    $labeled = if ($terminal -and $terminal.labels) { [string]$terminal.labels.($script:LabelSession) } else { '' }
+    if ($labeled -ne $sessionId) {
+        Write-HookLog "SessionEnd $sessionId kept labels (terminal names '$labeled')"
+        return
+    }
+
+    $labels = [ordered]@{
+        $script:LabelSession    = ''
+        $script:LabelCwd        = ''
+        $script:LabelTranscript = ''
+    }
+    if (Set-HcLabels -TerminalId $terminalId -Labels $labels) {
+        Write-HookLog "SessionEnd $sessionId cleared labels (reason=$reason)"
+    } else {
+        Write-HookLog "SessionEnd $sessionId failed: hc label exited $LASTEXITCODE"
+    }
+}
+
 try {
     if ([string]::IsNullOrWhiteSpace($env:HC_TERMINAL_ID)) { exit 0 }
 
@@ -190,6 +233,7 @@ try {
 
     switch ([string]$payload.hook_event_name) {
         'SessionStart' { Invoke-SessionStart -Payload $payload }
+        'SessionEnd' { Invoke-SessionEnd -Payload $payload }
     }
 } catch {
     Write-HookLog "error: $($_.Exception.Message)"

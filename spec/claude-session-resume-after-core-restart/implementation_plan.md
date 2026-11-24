@@ -51,7 +51,7 @@ None at this time. Decisions made during review:
 ### Claude Code hook
 
 #### [NEW] `hc-claude-session.ps1`
-- [ ] **TASK-1:** Handle `SessionStart`, so the terminal's labels always name the session currently running in its root shell.
+- [x] **TASK-1:** Handle `SessionStart`, so the terminal's labels always name the session currently running in its root shell.
   - Read the hook payload from stdin as UTF-8 bytes, as the herdr TUI hook does.
   - Exit 0 without doing anything if any of these hold: `$env:HC_TERMINAL_ID` is empty; `agent_id` is set; `session_id` doesn't match `^[0-9a-fA-F-]{36}$`.
   - Find the root shell with `hc get $env:HC_TERMINAL_ID --json` and its `pid`.

@@ -69,7 +69,7 @@ None at this time. Decisions made during review:
   - **skip** when any of these hold: `HC_CLAUDE_RESUME` is `0`; `CLAUDECODE` is set (a shell spawned by Claude); `Terminal.pid` isn't `ProcessId` (a nested shell); there's no `claude.session` label.
   - **clear** when the session id is malformed, or when `claude.cwd` or `claude.transcript` no longer exists.
   - **resume** otherwise.
-- [ ] **TASK-4:** Add `Invoke-HcClaudeResume`, and call it at the end of the script. When `$env:HC_TERMINAL_ID` is set, it:
+- [x] **TASK-4:** Add `Invoke-HcClaudeResume`, and call it at the end of the script. When `$env:HC_TERMINAL_ID` is set, it:
   - reads the record with `hc get $env:HC_TERMINAL_ID --json`;
   - passes the record, `$PID` and the relevant environment values to `Get-HcClaudeResumeDecision`;
   - on **resume**: prints one dim line, `Resuming Claude session <first 8 chars> (herdr-core recovery). Set HC_CLAUDE_RESUME=0 to disable.`, then runs `Set-Location $Cwd` and `& claude --resume $SessionId`;

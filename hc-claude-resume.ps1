@@ -81,3 +81,49 @@ function Get-HcClaudeResumeDecision {
 
     return & $decide 'resume' 'session recorded on this terminal' $sessionId $cwd
 }
+
+<#
+.SYNOPSIS
+    Reads this terminal's record and acts on Get-HcClaudeResumeDecision: resumes the session, clears stale labels, or does nothing.
+
+.DESCRIPTION
+    Runs once per shell, from the profile. Every failure is caught and reported on
+    one line, because a broken profile step must never leave the user without a
+    working shell.
+#>
+function Invoke-HcClaudeResume {
+    if ([string]::IsNullOrWhiteSpace($env:HC_TERMINAL_ID)) { return }
+    # Re-running the profile (`. $PROFILE`) in a shell that already resumed must not start Claude again.
+    if ($global:HcClaudeResumeDone) { return }
+    $global:HcClaudeResumeDone = $true
+
+    try {
+        $json = & hc get $env:HC_TERMINAL_ID --json 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $json) { return }
+        $terminal = ($json -join "`n") | ConvertFrom-Json
+
+        $decision = Get-HcClaudeResumeDecision -Terminal $terminal -ProcessId $PID -Environment @{
+            HC_CLAUDE_RESUME = $env:HC_CLAUDE_RESUME
+            CLAUDECODE       = $env:CLAUDECODE
+        }
+        $dim = if ($PSStyle) { $PSStyle.Dim } else { '' }
+        $reset = if ($PSStyle) { $PSStyle.Reset } else { '' }
+
+        switch ($decision.Action) {
+            'resume' {
+                $short = $decision.SessionId.Substring(0, 8)
+                Write-Host "${dim}Resuming Claude session $short (herdr-core recovery). Set HC_CLAUDE_RESUME=0 to disable.${reset}"
+                Set-Location -LiteralPath $decision.Cwd
+                & claude --resume $decision.SessionId
+            }
+            'clear' {
+                & hc label $env:HC_TERMINAL_ID claude.session= claude.cwd= claude.transcript= 2>$null | Out-Null
+                Write-Host "${dim}hc-claude-resume: not resuming, $($decision.Reason); cleared the recorded session.${reset}"
+            }
+        }
+    } catch {
+        Write-Host "hc-claude-resume: $($_.Exception.Message)"
+    }
+}
+
+Invoke-HcClaudeResume

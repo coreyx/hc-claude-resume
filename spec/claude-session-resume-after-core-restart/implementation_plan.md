@@ -99,7 +99,7 @@ None at this time. Decisions made during review:
 - [x] **TASK-9:** Run `install.ps1` on this machine. Confirm both hook entries and the profile block are present. Open a new Herdr tab, start `claude`, and check that `hc get <t> --json` shows `claude.session`, `claude.cwd` and `claude.transcript`.
 
 #### [MODIFY] herdr TUI integration (`~/.claude/hooks/herdr-agent-state.ps1` and its `settings.json` entry)
-- [ ] **TASK-10:** Run `herdr integration uninstall claude` and `herdr integration uninstall hermes`. Confirm the TUI's `SessionStart` entry is gone and the `hc-claude-resume` entries remain.
+- [x] **TASK-10:** Run `herdr integration uninstall claude` and `herdr integration uninstall hermes`. Confirm the TUI's `SessionStart` entry is gone and the `hc-claude-resume` entries remain.
 
 ## Verification Plan
 

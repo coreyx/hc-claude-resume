@@ -79,7 +79,7 @@ None at this time. Decisions made during review:
 ### Installer
 
 #### [NEW] `install.ps1`
-- [ ] **TASK-5:** Install, idempotently.
+- [x] **TASK-5:** Install, idempotently.
   - Copy both scripts to `~/.claude/hooks/hc-claude-resume/`.
   - Back up `~/.claude/settings.json` to `settings.json.bak-<yyyyMMddHHmmss>`.
   - Add, unless already present, a `SessionStart` entry and a `SessionEnd` entry. Both run `pwsh -NoProfile -ExecutionPolicy Bypass -File "<hooks>/hc-claude-resume/hc-claude-session.ps1"` with `timeout: 10`. `-NoProfile` keeps the hook from loading the resume step.

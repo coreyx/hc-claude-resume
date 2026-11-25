@@ -19,15 +19,20 @@
     every pwsh host loads.
 .PARAMETER InstallDir
     Where the scripts are copied. Defaults to ~/.claude/hooks/hc-claude-resume.
+.PARAMETER Uninstall
+    Removes the hooks, the profile block and the installed scripts instead.
 
 .EXAMPLE
     pwsh -NoProfile -File install.ps1
+.EXAMPLE
+    pwsh -NoProfile -File install.ps1 -Uninstall
 #>
 [CmdletBinding()]
 param(
     [string]$SettingsPath = (Join-Path $HOME '.claude/settings.json'),
     [string]$ProfilePath = $PROFILE.CurrentUserAllHosts,
-    [string]$InstallDir = (Join-Path $HOME '.claude/hooks/hc-claude-resume')
+    [string]$InstallDir = (Join-Path $HOME '.claude/hooks/hc-claude-resume'),
+    [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -206,4 +211,40 @@ function Install-HcClaudeResume {
     Write-Host "Added the resume step to $ProfilePath"
 }
 
-Install-HcClaudeResume
+<#
+.SYNOPSIS
+    Reverses the install: removes the hooks, the profile block and the installed scripts.
+.DESCRIPTION
+    Everything else in settings.json and the profile is left as it is. A profile
+    left empty is deleted, since the installer created it. The install folder is
+    only deleted when it holds hc-claude-session.ps1, so a mistyped -InstallDir
+    can never remove an unrelated folder.
+#>
+function Uninstall-HcClaudeResume {
+    if (Test-Path -LiteralPath $SettingsPath) {
+        $backup = Backup-Settings -Path $SettingsPath
+        Write-Host "Backed up settings to $backup"
+        $settings = Read-Settings -Path $SettingsPath
+        Remove-HcHookEntries -Settings $settings
+        Write-Settings -Path $SettingsPath -Settings $settings
+        Write-Host "Removed the hooks from $SettingsPath"
+    }
+
+    if (Test-Path -LiteralPath $ProfilePath) {
+        $text = Remove-ProfileBlock -Text ([IO.File]::ReadAllText($ProfilePath))
+        if ([string]::IsNullOrWhiteSpace($text)) {
+            Remove-Item -LiteralPath $ProfilePath
+            Write-Host "Removed $ProfilePath, which held only the resume step"
+        } else {
+            [IO.File]::WriteAllText($ProfilePath, $text, $script:Utf8NoBom)
+            Write-Host "Removed the resume step from $ProfilePath"
+        }
+    }
+
+    if (Test-Path -LiteralPath (Join-Path $InstallDir 'hc-claude-session.ps1')) {
+        Remove-Item -LiteralPath $InstallDir -Recurse -Force
+        Write-Host "Removed $InstallDir"
+    }
+}
+
+if ($Uninstall) { Uninstall-HcClaudeResume } else { Install-HcClaudeResume }

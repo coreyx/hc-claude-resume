@@ -85,7 +85,7 @@ None at this time. Decisions made during review:
   - Add, unless already present, a `SessionStart` entry and a `SessionEnd` entry. Both run `pwsh -NoProfile -ExecutionPolicy Bypass -File "<hooks>/hc-claude-resume/hc-claude-session.ps1"` with `timeout: 10`. `-NoProfile` keeps the hook from loading the resume step.
   - Create or append to `$PROFILE.CurrentUserAllHosts` a block between `# >>> hc-claude-resume >>>` and `# <<< hc-claude-resume <<<` markers that dot-sources the installed `hc-claude-resume.ps1` when the file exists.
   - Build every path from `$HOME`/`$PROFILE`, never hardcoded.
-- [ ] **TASK-6:** Add `-Uninstall`. It removes the two hook entries, matched by the `hc-claude-resume` path, the profile marker block, and the installed folder. It backs up `settings.json` first and leaves everything else in either file untouched.
+- [x] **TASK-6:** Add `-Uninstall`. It removes the two hook entries, matched by the `hc-claude-resume` path, the profile marker block, and the installed folder. It backs up `settings.json` first and leaves everything else in either file untouched.
 
 #### [NEW] `README.md`
 - [ ] **TASK-7:** Document the tool: what it does, install and uninstall, the `HC_CLAUDE_RESUME=0` switch, which sessions are skipped, the labels it uses, where `hook.log` is, and why it exists (link the investigation findings).

@@ -77,6 +77,16 @@ The hook writes three labels on the pane's herdr-core terminal:
 
 See them with `hc get <terminal> --json`. The tool never touches `herdr.*` labels, which belong to herdr-app.
 
+### Finding a pane
+
+herdr-core names each terminal by an address such as `t25`, which the Herdr app doesn't show. To match an address to a pane:
+
+- `hc ls` lists every live terminal with its folder and its `where`, the pane's Space and tab written as `Space / tab`.
+- `hc get <terminal>` also shows the terminal's title, which Claude Code sets to the conversation's title.
+- Inside a pane, `$env:HC_TERMINAL_ID` prints that pane's own address. In Claude Code, type `! $env:HC_TERMINAL_ID`.
+
+`hc` talks to herdr-core directly, so these work from any shell, or with `!` in a Claude Code session. They only read, so they don't affect the terminal you ask about.
+
 ## Troubleshooting
 
 The hook appends one line per decision to `hook.log` next to the installed hook, in `~/.claude/hooks/hc-claude-resume/`. It keeps the last 200 lines. Each line names the terminal and says whether the session was labeled, skipped (and why) or cleared.

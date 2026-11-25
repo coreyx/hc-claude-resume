@@ -1,0 +1,248 @@
+<#
+.SYNOPSIS
+    Regression checks for hc-claude-resume: the resume decision, the hook against a
+    throwaway herdr-core terminal, the resume step itself, and the installer.
+
+.DESCRIPTION
+    Run from anywhere with `pwsh -NoProfile -File scratch/test_hc_claude_resume.ps1`.
+    Needs hc on PATH and a running herdr-core. Prints PASS/FAIL per check and exits
+    1 when any check fails. It never touches the real settings.json or profile: the
+    scripts run from a temp copy and the installer only edits temp files. The
+    throwaway terminal `hcr-test` is always removed, even when a check throws.
+    All session ids and paths are synthetic.
+#>
+$ErrorActionPreference = 'Stop'
+
+$repo = Split-Path -Parent $PSScriptRoot
+$work = Join-Path ([IO.Path]::GetTempPath()) ('hcr-test-' + [guid]::NewGuid())
+$script:Failures = 0
+$terminalName = 'hcr-test'
+$sessionId = '00000000-0000-4000-8000-000000000001'
+$otherSessionId = '00000000-0000-4000-8000-000000000002'
+
+<#
+.SYNOPSIS
+    Records one check: prints PASS or FAIL with its name and, on failure, what was seen.
+#>
+function Assert-Check {
+    param([string]$Name, [bool]$Condition, [string]$Detail = '')
+    if ($Condition) {
+        Write-Host "PASS  $Name"
+    } else {
+        $script:Failures++
+        Write-Host "FAIL  $Name $Detail"
+    }
+}
+
+<#
+.SYNOPSIS
+    Pipes a JSON payload into the copied hook with HC_TERMINAL_ID set as given, and returns its stdout and exit code.
+#>
+function Invoke-Hook {
+    param($Payload, [string]$TerminalId = $terminalName, [switch]$SkipAncestryCheck)
+    $text = if ($Payload -is [string]) { $Payload } else { $Payload | ConvertTo-Json -Compress }
+    $previous = $env:HC_TERMINAL_ID
+    $env:HC_TERMINAL_ID = $TerminalId
+    try {
+        $hookArgs = @('-NoProfile', '-File', (Join-Path $work 'hc-claude-session.ps1'))
+        if ($SkipAncestryCheck) { $hookArgs += '-SkipAncestryCheck' }
+        $stdout = $text | & pwsh @hookArgs
+        return @{ Stdout = ($stdout -join "`n"); ExitCode = $LASTEXITCODE }
+    } finally {
+        $env:HC_TERMINAL_ID = $previous
+    }
+}
+
+<#
+.SYNOPSIS
+    Returns the throwaway terminal's labels.
+#>
+function Get-TestLabels {
+    return (hc get $terminalName --json | ConvertFrom-Json).labels
+}
+
+<#
+.SYNOPSIS
+    Polls the throwaway terminal's screen until it contains the text, for up to the given seconds.
+.OUTPUTS
+    The screen text when found, otherwise $null.
+#>
+function Wait-ForScreen {
+    param([string]$Text, [int]$Seconds = 15)
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        $screen = (hc read $terminalName --lines 50) -join "`n"
+        if ($screen.Contains($Text)) { return $screen }
+        Start-Sleep -Milliseconds 250
+    }
+    return $null
+}
+
+<#
+.SYNOPSIS
+    Ends and removes the throwaway terminal if it exists; errors are ignored so cleanup always finishes.
+#>
+function Remove-TestTerminal {
+    hc kill $terminalName 2>$null | Out-Null
+    for ($i = 0; $i -lt 20; $i++) {
+        hc rm $terminalName 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { break }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+try {
+    New-Item -ItemType Directory -Path $work | Out-Null
+    Copy-Item (Join-Path $repo 'hc-claude-session.ps1'), (Join-Path $repo 'hc-claude-resume.ps1') $work
+    $sessionFolder = Join-Path $work 'project'
+    New-Item -ItemType Directory -Path $sessionFolder | Out-Null
+    $transcript = Join-Path $work 'session.jsonl'
+    Set-Content -LiteralPath $transcript -Value '{}'
+
+    # --- 1. Resume decision -------------------------------------------------------
+    Write-Host '# Get-HcClaudeResumeDecision'
+    # Cleared so dot-sourcing defines the functions without running the resume step here.
+    $savedTerminal = $env:HC_TERMINAL_ID
+    $env:HC_TERMINAL_ID = ''
+    . (Join-Path $work 'hc-claude-resume.ps1')
+    $env:HC_TERMINAL_ID = $savedTerminal
+
+    $record = {
+        param([hashtable]$Labels, [int]$TerminalPid = 100)
+        [pscustomobject]@{ pid = $TerminalPid; labels = [pscustomobject]$Labels }
+    }
+    $good = @{ 'claude.session' = $sessionId; 'claude.cwd' = $sessionFolder; 'claude.transcript' = $transcript }
+    $cases = @(
+        @{ Name = 'no label skips'; Terminal = (& $record @{}); Env = @{}; Expect = 'skip' }
+        @{ Name = 'HC_CLAUDE_RESUME=0 skips'; Terminal = (& $record $good); Env = @{ HC_CLAUDE_RESUME = '0' }; Expect = 'skip' }
+        @{ Name = 'CLAUDECODE skips'; Terminal = (& $record $good); Env = @{ CLAUDECODE = '1' }; Expect = 'skip' }
+        @{ Name = 'pid mismatch skips'; Terminal = (& $record $good 999); Env = @{}; Expect = 'skip' }
+        @{ Name = 'malformed id clears'; Terminal = (& $record @{ 'claude.session' = 'not-a-session'; 'claude.cwd' = $sessionFolder; 'claude.transcript' = $transcript }); Env = @{}; Expect = 'clear' }
+        @{ Name = 'missing cwd clears'; Terminal = (& $record @{ 'claude.session' = $sessionId; 'claude.cwd' = (Join-Path $work 'gone'); 'claude.transcript' = $transcript }); Env = @{}; Expect = 'clear' }
+        @{ Name = 'missing transcript clears'; Terminal = (& $record @{ 'claude.session' = $sessionId; 'claude.cwd' = $sessionFolder; 'claude.transcript' = (Join-Path $work 'gone.jsonl') }); Env = @{}; Expect = 'clear' }
+        @{ Name = 'valid record resumes'; Terminal = (& $record $good); Env = @{}; Expect = 'resume' }
+    )
+    foreach ($case in $cases) {
+        $decision = Get-HcClaudeResumeDecision -Terminal $case.Terminal -ProcessId 100 -Environment $case.Env
+        Assert-Check "decision: $($case.Name)" ($decision.Action -eq $case.Expect) "(got $($decision.Action): $($decision.Reason))"
+    }
+    $decision = Get-HcClaudeResumeDecision -Terminal (& $record $good) -ProcessId 100 -Environment @{}
+    Assert-Check 'decision: resume carries session id and cwd' ($decision.SessionId -eq $sessionId -and $decision.Cwd -eq $sessionFolder)
+
+    # --- 2. Hook against a throwaway terminal -------------------------------------
+    Write-Host '# hc-claude-session.ps1 against a throwaway terminal'
+    Remove-TestTerminal
+    hc run --bg --keep --name $terminalName -- pwsh -NoProfile -NoExit | Out-Null
+    Assert-Check 'throwaway terminal started' ($LASTEXITCODE -eq 0)
+    $null = Wait-ForScreen -Text 'PS ' -Seconds 15
+
+    $start = @{ hook_event_name = 'SessionStart'; session_id = $sessionId; cwd = $sessionFolder; transcript_path = $transcript; source = 'startup' }
+    $result = Invoke-Hook $start
+    Assert-Check 'SessionStart from outside the root shell is not labeled' (-not (Get-TestLabels).'claude.session')
+    Assert-Check 'SessionStart exits 0 with no stdout' ($result.ExitCode -eq 0 -and -not $result.Stdout)
+
+    $null = Invoke-Hook $start -SkipAncestryCheck
+    $labels = Get-TestLabels
+    Assert-Check 'SessionStart labels the terminal' ($labels.'claude.session' -eq $sessionId -and $labels.'claude.cwd' -eq $sessionFolder -and $labels.'claude.transcript' -eq $transcript)
+
+    $null = Invoke-Hook @{ hook_event_name = 'SessionEnd'; session_id = $sessionId; reason = 'other' }
+    Assert-Check 'SessionEnd reason=other keeps the labels' ((Get-TestLabels).'claude.session' -eq $sessionId)
+
+    $null = Invoke-Hook @{ hook_event_name = 'SessionEnd'; session_id = $sessionId; reason = 'clear' }
+    Assert-Check 'SessionEnd reason=clear keeps the labels' ((Get-TestLabels).'claude.session' -eq $sessionId)
+
+    $null = Invoke-Hook @{ hook_event_name = 'SessionEnd'; session_id = $otherSessionId; reason = 'prompt_input_exit' }
+    Assert-Check 'SessionEnd for a different session keeps the labels' ((Get-TestLabels).'claude.session' -eq $sessionId)
+
+    $result = Invoke-Hook @{ hook_event_name = 'SessionEnd'; session_id = $sessionId; reason = 'prompt_input_exit' }
+    $labels = Get-TestLabels
+    Assert-Check 'SessionEnd prompt_input_exit clears the labels' (-not $labels.'claude.session' -and -not $labels.'claude.cwd' -and -not $labels.'claude.transcript')
+    Assert-Check 'SessionEnd exits 0 with no stdout' ($result.ExitCode -eq 0 -and -not $result.Stdout)
+
+    # --- 3. Hook ignores bad input ------------------------------------------------
+    Write-Host '# hc-claude-session.ps1 with bad input'
+    $badInputs = @(
+        @{ Name = 'empty stdin'; Payload = ''; Terminal = $terminalName }
+        @{ Name = 'invalid JSON'; Payload = 'not json'; Terminal = $terminalName }
+        @{ Name = 'subagent payload'; Payload = @{ hook_event_name = 'SessionStart'; session_id = $otherSessionId; agent_id = 'agent-example'; cwd = $sessionFolder; transcript_path = $transcript }; Terminal = $terminalName }
+        @{ Name = 'no HC_TERMINAL_ID'; Payload = $start; Terminal = '' }
+    )
+    foreach ($bad in $badInputs) {
+        $result = Invoke-Hook $bad.Payload -TerminalId $bad.Terminal -SkipAncestryCheck
+        Assert-Check "hook: $($bad.Name) exits 0 with no stdout" ($result.ExitCode -eq 0 -and -not $result.Stdout) "(exit $($result.ExitCode), stdout '$($result.Stdout)')"
+    }
+    Assert-Check 'hook: bad input leaves the terminal unlabeled' (-not (Get-TestLabels).'claude.session')
+
+    # --- Resume step in the recovered-shell position ------------------------------
+    Write-Host '# hc-claude-resume.ps1 in the throwaway terminal'
+    $resumeScript = Join-Path $work 'hc-claude-resume.ps1'
+    hc label $terminalName "claude.session=$sessionId" "claude.cwd=$sessionFolder" "claude.transcript=$transcript" | Out-Null
+    # A stand-in claude: the step must call it with --resume <id> from the session folder.
+    hc send $terminalName "function claude { 'FAKE-CLAUDE ' + (`$args -join ' ') + ' AT ' + (Get-Location).Path }; . '$resumeScript'" | Out-Null
+    $screen = Wait-ForScreen -Text "FAKE-CLAUDE --resume $sessionId AT $sessionFolder"
+    Assert-Check 'resume step runs claude --resume <id> in the session folder' ($null -ne $screen)
+    Assert-Check 'resume step prints the resume notice' ($null -ne $screen -and $screen.Contains('Resuming Claude session 00000000'))
+
+    hc label $terminalName 'claude.session=not-a-session' | Out-Null
+    hc send $terminalName "`$global:HcClaudeResumeDone = `$null; . '$resumeScript'" | Out-Null
+    $screen = Wait-ForScreen -Text 'cleared the recorded session'
+    Assert-Check 'resume step clears a malformed record' ($null -ne $screen -and -not (Get-TestLabels).'claude.session')
+
+    # --- 4. Installer on temp copies ----------------------------------------------
+    Write-Host '# install.ps1 on temp files'
+    $settingsPath = Join-Path $work 'settings.json'
+    $profilePath = Join-Path $work 'profile.ps1'
+    $installDir = Join-Path $work 'installed'
+    Set-Content -LiteralPath $settingsPath -Value @'
+{
+  "model": "example",
+  "updated": "2026-01-02T03:04:05Z",
+  "hooks": {
+    "SessionStart": [ { "matcher": "", "hooks": [ { "type": "command", "command": "other-tool start" } ] } ],
+    "Stop": [ { "hooks": [ { "type": "command", "command": "other-tool stop" } ] } ]
+  }
+}
+'@
+    [IO.File]::WriteAllText($profilePath, "Write-Host 'existing profile line'`n")
+    $originalHooks = (Get-Content -Raw $settingsPath | ConvertFrom-Json -AsHashtable).hooks | ConvertTo-Json -Depth 20 -Compress
+    $originalProfile = [IO.File]::ReadAllText($profilePath)
+    $installArgs = @('-NoProfile', '-File', (Join-Path $repo 'install.ps1'), '-SettingsPath', $settingsPath, '-ProfilePath', $profilePath, '-InstallDir', $installDir)
+
+    pwsh @installArgs | Out-Null
+    pwsh @installArgs | Out-Null
+    $settings = Get-Content -Raw $settingsPath | ConvertFrom-Json -DateKind String
+    $ours = { param($groups) @($groups | ForEach-Object { $_.hooks } | Where-Object { $_.command -like '*hc-claude-session.ps1*' }).Count }
+    Assert-Check 'install twice: one SessionStart entry' ((& $ours $settings.hooks.SessionStart) -eq 1)
+    Assert-Check 'install twice: one SessionEnd entry' ((& $ours $settings.hooks.SessionEnd) -eq 1)
+    Assert-Check 'install keeps other hooks and settings' (
+        @($settings.hooks.SessionStart | ForEach-Object { $_.hooks } | Where-Object { $_.command -eq 'other-tool start' }).Count -eq 1 -and
+        $settings.hooks.Stop.Count -eq 1 -and $settings.model -eq 'example' -and $settings.updated -eq '2026-01-02T03:04:05Z')
+    $profileText = [IO.File]::ReadAllText($profilePath)
+    Assert-Check 'install twice: one profile block' ([regex]::Matches($profileText, '>>> hc-claude-resume >>>').Count -eq 1)
+    Assert-Check 'install keeps the existing profile line' ($profileText.StartsWith("Write-Host 'existing profile line'"))
+    Assert-Check 'install copies both scripts' ((Test-Path (Join-Path $installDir 'hc-claude-session.ps1')) -and (Test-Path (Join-Path $installDir 'hc-claude-resume.ps1')))
+    Assert-Check 'install backs up settings' (@(Get-ChildItem -LiteralPath $work -Filter 'settings.json.bak-*').Count -ge 1)
+
+    pwsh @installArgs -Uninstall | Out-Null
+    $restoredHooks = (Get-Content -Raw $settingsPath | ConvertFrom-Json -AsHashtable).hooks | ConvertTo-Json -Depth 20 -Compress
+    Assert-Check 'uninstall restores the hook arrays' ($restoredHooks -eq $originalHooks)
+    Assert-Check 'uninstall restores the profile text' ([IO.File]::ReadAllText($profilePath) -eq $originalProfile)
+    Assert-Check 'uninstall removes the installed scripts' (-not (Test-Path $installDir))
+} catch {
+    $script:Failures++
+    Write-Host "FAIL  unexpected error: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"
+} finally {
+    # --- 5. Cleanup ---------------------------------------------------------------
+    Remove-TestTerminal
+    hc get $terminalName 2>$null | Out-Null
+    Assert-Check 'cleanup removed the throwaway terminal' ($LASTEXITCODE -ne 0)
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+}
+
+Write-Host ''
+if ($script:Failures -gt 0) {
+    Write-Host "$script:Failures check(s) failed"
+    exit 1
+}
+Write-Host 'All checks passed'
+exit 0

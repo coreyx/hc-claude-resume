@@ -45,6 +45,8 @@ setx HC_CLAUDE_RESUME 0
 
 Recovered panes then start as plain shells. Sessions are still recorded, so removing the variable turns resume back on.
 
+`setx` only reaches programs started after it. A recovered shell inherits herdr-core's environment from when herdr-core started, so the change may not apply until herdr-core is started again from a fresh environment, for example after signing out and back in.
+
 ## What gets resumed
 
 A recovered pane resumes its session when all of these hold:

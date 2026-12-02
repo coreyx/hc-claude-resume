@@ -16,6 +16,46 @@
 
 <#
 .SYNOPSIS
+    Finds a Claude Code session's transcript by its id, in whichever project folder holds it.
+
+.DESCRIPTION
+    Claude Code keeps each transcript at <projects>/<encoded folder>/<id>.jsonl, and
+    its /cd command moves the file to the new folder's project folder without any
+    hook event. A path recorded when the session started can therefore go stale, so
+    the transcript is looked up by id instead.
+
+    Only the direct children of ProjectsRoot are checked: subagent transcripts live
+    deeper, under a session's own folder, and must never match. When more than one
+    project folder holds the id, the most recently written copy wins, because after a
+    resume from a different folder Claude keeps appending to the file it already had.
+
+.PARAMETER SessionId
+    The session id. The caller has already checked that it is a well-formed id.
+.PARAMETER ProjectsRoot
+    Claude Code's projects folder, normally ~/.claude/projects.
+
+.OUTPUTS
+    The transcript's full path, or $null when no project folder holds it.
+#>
+function Find-HcClaudeTranscript {
+    param(
+        [Parameter(Mandatory)][string]$SessionId,
+        [Parameter(Mandatory)][string]$ProjectsRoot
+    )
+
+    if (-not (Test-Path -LiteralPath $ProjectsRoot -PathType Container)) { return $null }
+    $fileName = "$SessionId.jsonl"
+    $copies = foreach ($project in Get-ChildItem -LiteralPath $ProjectsRoot -Directory -ErrorAction SilentlyContinue) {
+        $candidate = Join-Path $project.FullName $fileName
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { Get-Item -LiteralPath $candidate }
+    }
+    $newest = $copies | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if ($newest) { return $newest.FullName }
+    return $null
+}
+
+<#
+.SYNOPSIS
     Decides what the profile should do in this shell: resume, skip, or clear stale labels.
 
 .DESCRIPTION

@@ -38,7 +38,7 @@ None at this time. The folder rule (latest folder, falling back to `claude.cwd`,
 ### Resume step
 
 #### [MODIFY] `hc-claude-resume.ps1`
-- [ ] **TASK-1:** Add `Find-HcClaudeTranscript -SessionId <id> -ProjectsRoot <dir>`.
+- [x] **TASK-1:** Add `Find-HcClaudeTranscript -SessionId <id> -ProjectsRoot <dir>`.
   - Return the full path of `<ProjectsRoot>/<any project folder>/<id>.jsonl`, or `$null` when no project folder has it. Only direct children of `ProjectsRoot` are checked, never recursively, so subagent transcripts under a session folder can't match.
   - If more than one project folder has the file, return the most recently written one. Claude keeps writing to the original file after a resume from elsewhere, so the newest is the live one.
 - [ ] **TASK-2:** Add `Get-HcClaudeTranscriptCwd -Path <transcript>`. It returns the folder the session was last in, or `$null`.

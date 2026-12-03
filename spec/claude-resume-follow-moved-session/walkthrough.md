@@ -67,6 +67,18 @@ These were read-only, using the repo copy, not the installed one.
 - **The largest transcripts** (557, 243 and 183 MB): the session folder is found in 0.45 s, 5 ms and 3 ms.
 - **The test session in the investigation.** `claude --resume <id>`, run from another folder, found the moved session and kept writing to its file.
 
+### Live check after reinstall (manual step 3)
+This ran in a throwaway terminal with the installed scripts and Claude Code 2.1.335. All four checks **passed**:
+
+| Step | Labels | Resume decision |
+|---|---|---|
+| Start in `herdr` | `claude.cwd` is `herdr`, `claude.transcript` blank | – |
+| `/cd hc-claude-resume` | still `herdr`: no hook event, the original bug | **resume, folder from transcript, in `hc-claude-resume`**. The transcript had moved to that project. |
+| `/clear` | new session, with `claude.cwd` `hc-claude-resume` and `claude.transcript` blank | – |
+| `/exit` | labels cleared | – |
+
+The first attempt stopped at Claude's trust prompt for `hc-claude-resume`, which wasn't answered for you. It was rerun after you trusted the folder.
+
 ## Manual Verification
 1. **Reinstall.** From the repo, run `pwsh -NoProfile -File install.ps1`. The running panes keep the old hook until their next `SessionStart`, and the new resume step applies at the next recovery.
 2. **Dry run, with no restart.** At a PowerShell prompt, from the repo folder, run:

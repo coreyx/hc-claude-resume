@@ -7,7 +7,7 @@ When herdr-core stops, it ends every program in its terminals. When it starts ag
 hc-claude-resume adds the missing piece on your side, without changing Herdr:
 
 1. **A Claude Code hook** (`hc-claude-session.ps1`). When a session starts, it records the session on its herdr-core terminal as labels. herdr-core keeps labels when it recovers a terminal.
-2. **A PowerShell profile step** (`hc-claude-resume.ps1`). When a recovered terminal's shell starts, it reads those labels and runs `claude --resume <id>` in the session's folder.
+2. **A PowerShell profile step** (`hc-claude-resume.ps1`). When a recovered terminal's shell starts, it reads those labels, finds the session's transcript, and runs `claude --resume <id>` in the session's folder.
 
 It's for Windows, with PowerShell 7 (`pwsh`) as the pane shell. It was built against herdr-core 0.1.22 and herdr-app 0.1.17.
 
@@ -53,7 +53,15 @@ A recovered pane resumes its session when all of these hold:
 
 - Claude was started directly in the pane's own shell.
 - You didn't end the session yourself. `/exit`, Ctrl+D and logging out forget it. `/clear` records the new session that replaces it.
-- The session's folder and transcript still exist. If either is gone, the step clears the record and says why.
+- The session's transcript still exists. If Claude has no transcript for it any more, the step clears the record and says why.
+
+The session comes back in its own folder, as of when herdr-core stopped:
+
+- **After `/cd`:** a session you moved with `/cd` comes back in the folder you moved it to. `/cd` moves the session's transcript, and the step finds the transcript by session id, wherever it is.
+- **After a shell `cd`:** a session whose Claude ran commands in a subfolder comes back in the session's folder, not that subfolder.
+- **When no folder can be found:** if the transcript names no folder that still exists, the session resumes in `claude.cwd`. If that's gone too, the record is cleared.
+
+Transcripts are looked up under `CLAUDE_CONFIG_DIR` when it's set, otherwise under `~/.claude`, the same as Claude Code.
 
 These are skipped on purpose:
 
@@ -69,13 +77,14 @@ Resume runs plain `claude --resume <id>`. Flags from the original launch, such a
 
 ## Labels
 
-The hook writes three labels on the pane's herdr-core terminal:
+The hook writes two labels on the pane's herdr-core terminal:
 
 | Label | Value |
 |---|---|
 | `claude.session` | The session id |
-| `claude.cwd` | The folder Claude was started in |
-| `claude.transcript` | The session's transcript file |
+| `claude.cwd` | The session's folder when it last started, resumed, compacted or cleared. Resume uses it only when the transcript names no folder. |
+
+Earlier versions also wrote `claude.transcript`. The path could go stale, so the hook now blanks it, and the resume step ignores it.
 
 See them with `hc get <terminal> --json`. The tool never touches `herdr.*` labels, which belong to herdr-app.
 

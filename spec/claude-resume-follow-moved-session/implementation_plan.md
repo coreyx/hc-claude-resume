@@ -95,7 +95,7 @@ None at this time. The folder rule (the session's folder including `/cd`, fallin
 ### Docs
 
 #### [MODIFY] `README.md`
-- [ ] **TASK-7:** Bring the README in line with the fix.
+- [x] **TASK-7:** Bring the README in line with the fix.
   - Labels table: drop `claude.transcript`, and describe `claude.cwd` as the folder at the session's last start and the fallback for resume.
   - "What gets resumed":
     - The session comes back in its own folder, including after `/cd`, but not in a subfolder Claude's shell `cd`'d into.

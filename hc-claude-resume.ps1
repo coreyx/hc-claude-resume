@@ -8,7 +8,9 @@
     reruns the program that was there. hc-claude-session.ps1 records the pane's
     Claude session as terminal labels, and herdr-core keeps those labels, so this
     script reads them back and runs `claude --resume <id>` in the recovered root
-    shell.
+    shell. It finds the session's transcript by id and resumes in the session's
+    own folder as the transcript records it, so a session moved with /cd comes
+    back where it was.
 
     Outside a herdr-core terminal it returns at once. Set HC_CLAUDE_RESUME=0 to
     turn it off.
@@ -183,15 +185,23 @@ function Get-HcClaudeSessionFolder {
     Decides what the profile should do in this shell: resume, skip, or clear stale labels.
 
 .DESCRIPTION
-    Pure: it makes no hc calls and has no side effects apart from checking that
-    paths exist, so every case can be tested with synthetic records.
+    It makes no hc calls and changes nothing; it only reads the file system, so
+    every case can be tested with synthetic records and a fake projects folder.
+
+    The transcript is found by session id, and the folder comes from it, because
+    Claude Code's /cd moves a session and its transcript without any hook event. The
+    claude.transcript label from earlier versions is ignored: it can name a file that
+    has since moved, or one that never existed.
 
     skip   - resume is switched off; this shell was started by Claude (CLAUDECODE);
              this is not the terminal's root shell (a nested pwsh); or no session
              is recorded.
-    clear  - the recorded session can never be resumed: a malformed id, or the
-             working folder or transcript is gone.
-    resume - everything checks out.
+    clear  - the recorded session can never be resumed: a malformed id, no
+             transcript for it in any project folder, or no session folder in the
+             transcript and no claude.cwd folder either.
+    resume - the session resumes in its own folder as of its latest entry (see
+             Get-HcClaudeSessionFolder), or in claude.cwd when the transcript
+             yields none.
 
 .PARAMETER Terminal
     The terminal record from `hc get <t> --json`, as parsed by ConvertFrom-Json.
@@ -199,20 +209,23 @@ function Get-HcClaudeSessionFolder {
     This shell's pid. Only the root shell, whose pid herdr-core records, may resume.
 .PARAMETER Environment
     The environment values that affect the decision: HC_CLAUDE_RESUME and CLAUDECODE.
+.PARAMETER ProjectsRoot
+    Claude Code's projects folder, where transcripts are looked up.
 
 .OUTPUTS
-    A hashtable with Action ('resume' | 'skip' | 'clear'), Reason, SessionId and Cwd.
+    A hashtable with Action ('resume' | 'skip' | 'clear'), Reason, SessionId, Cwd and Transcript.
 #>
 function Get-HcClaudeResumeDecision {
     param(
         [Parameter(Mandatory)]$Terminal,
         [Parameter(Mandatory)][int]$ProcessId,
-        [Parameter(Mandatory)][hashtable]$Environment
+        [Parameter(Mandatory)][hashtable]$Environment,
+        [Parameter(Mandatory)][string]$ProjectsRoot
     )
 
     $decide = {
-        param($Action, $Reason, $SessionId = $null, $Cwd = $null)
-        @{ Action = $Action; Reason = $Reason; SessionId = $SessionId; Cwd = $Cwd }
+        param($Action, $Reason, $SessionId = $null, $Cwd = $null, $Transcript = $null)
+        @{ Action = $Action; Reason = $Reason; SessionId = $SessionId; Cwd = $Cwd; Transcript = $Transcript }
     }
 
     if ([string]$Environment['HC_CLAUDE_RESUME'] -eq '0') {
@@ -231,19 +244,24 @@ function Get-HcClaudeResumeDecision {
         return & $decide 'skip' 'no Claude session recorded'
     }
 
-    $cwd = [string]$labels.'claude.cwd'
-    $transcript = [string]$labels.'claude.transcript'
+    $labelCwd = [string]$labels.'claude.cwd'
     if ($sessionId -notmatch '^[0-9a-fA-F-]{36}$') {
-        return & $decide 'clear' "malformed session id '$sessionId'" $sessionId $cwd
-    }
-    if ([string]::IsNullOrEmpty($cwd) -or -not (Test-Path -LiteralPath $cwd -PathType Container)) {
-        return & $decide 'clear' "working folder '$cwd' no longer exists" $sessionId $cwd
-    }
-    if ([string]::IsNullOrEmpty($transcript) -or -not (Test-Path -LiteralPath $transcript -PathType Leaf)) {
-        return & $decide 'clear' "transcript '$transcript' no longer exists" $sessionId $cwd
+        return & $decide 'clear' "malformed session id '$sessionId'" $sessionId $labelCwd
     }
 
-    return & $decide 'resume' 'session recorded on this terminal' $sessionId $cwd
+    $transcript = Find-HcClaudeTranscript -SessionId $sessionId -ProjectsRoot $ProjectsRoot
+    if (-not $transcript) {
+        return & $decide 'clear' "no transcript for this session under '$ProjectsRoot'" $sessionId $labelCwd
+    }
+
+    $sessionFolder = Get-HcClaudeSessionFolder -Path $transcript
+    if ($sessionFolder) {
+        return & $decide 'resume' 'folder from transcript' $sessionId $sessionFolder $transcript
+    }
+    if (-not [string]::IsNullOrEmpty($labelCwd) -and (Test-Path -LiteralPath $labelCwd -PathType Container)) {
+        return & $decide 'resume' 'folder from claude.cwd' $sessionId $labelCwd $transcript
+    }
+    return & $decide 'clear' "no folder for the session, and claude.cwd '$labelCwd' doesn't exist" $sessionId $labelCwd $transcript
 }
 
 <#
@@ -266,7 +284,9 @@ function Invoke-HcClaudeResume {
         if ($LASTEXITCODE -ne 0 -or -not $json) { return }
         $terminal = ($json -join "`n") | ConvertFrom-Json
 
-        $decision = Get-HcClaudeResumeDecision -Terminal $terminal -ProcessId $PID -Environment @{
+        # Claude Code keeps its data under CLAUDE_CONFIG_DIR when that is set, else ~/.claude.
+        $configDir = if ([string]::IsNullOrEmpty($env:CLAUDE_CONFIG_DIR)) { Join-Path $HOME '.claude' } else { $env:CLAUDE_CONFIG_DIR }
+        $decision = Get-HcClaudeResumeDecision -Terminal $terminal -ProcessId $PID -ProjectsRoot (Join-Path $configDir 'projects') -Environment @{
             HC_CLAUDE_RESUME = $env:HC_CLAUDE_RESUME
             CLAUDECODE       = $env:CLAUDECODE
         }
@@ -276,7 +296,7 @@ function Invoke-HcClaudeResume {
         switch ($decision.Action) {
             'resume' {
                 $short = $decision.SessionId.Substring(0, 8)
-                Write-Host "${dim}Resuming Claude session $short (herdr-core recovery). Set HC_CLAUDE_RESUME=0 to disable.${reset}"
+                Write-Host "${dim}Resuming Claude session $short in $($decision.Cwd) (herdr-core recovery). Set HC_CLAUDE_RESUME=0 to disable.${reset}"
                 Set-Location -LiteralPath $decision.Cwd
                 & claude --resume $decision.SessionId
             }

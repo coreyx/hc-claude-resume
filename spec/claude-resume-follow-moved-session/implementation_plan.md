@@ -62,14 +62,14 @@ None at this time. The folder rule (the session's folder including `/cd`, fallin
     2. If there's none and the file is larger, stream the whole file and keep the last match.
   - In the full stream, take the folder out of each candidate line with a regex, not by parsing JSON. A false hit can't do harm, because it must still name a real folder whose project name matches.
   - Update the doc comments to say why the shell's folder isn't used.
-- [ ] **TASK-3:** Rework `Get-HcClaudeResumeDecision`.
+- [x] **TASK-3:** Rework `Get-HcClaudeResumeDecision`.
   - Add a `-ProjectsRoot` parameter.
   - After the existing skip checks and the malformed-id clear, it decides in this order:
     1. **Transcript.** Find it with `Find-HcClaudeTranscript`. If none is found, clear: "no transcript for this session under `<ProjectsRoot>`".
     2. **Folder.** Use `Get-HcClaudeSessionFolder` if it returns one. Otherwise use `claude.cwd` if it exists. If neither, clear: "no folder for the session, and `claude.cwd` doesn't exist".
   - The decision gains a `Transcript` field. Its `Reason` says where the folder came from: "folder from transcript" or "folder from `claude.cwd`".
   - Update the comment-based help to match.
-- [ ] **TASK-4:** Update `Invoke-HcClaudeResume`.
+- [x] **TASK-4:** Update `Invoke-HcClaudeResume`.
   - Compute `ProjectsRoot`: `$env:CLAUDE_CONFIG_DIR` if set, otherwise `~/.claude`, plus `projects`. Pass it to the decision.
   - The resume notice also names the folder: `Resuming Claude session <8 chars> in <folder> (herdr-core recovery)…`.
   - `clear` still blanks `claude.session`, `claude.cwd` and `claude.transcript`.

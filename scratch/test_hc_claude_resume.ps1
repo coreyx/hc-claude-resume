@@ -9,7 +9,8 @@
     1 when any check fails. It never touches the real settings.json or profile: the
     scripts run from a temp copy and the installer only edits temp files. The
     throwaway terminal `hcr-test` is always removed, even when a check throws.
-    All session ids and paths are synthetic.
+    All session ids and paths are synthetic, and transcripts live in a fake Claude
+    config folder, so real transcripts are never read.
 #>
 $ErrorActionPreference = 'Stop'
 
@@ -94,10 +95,6 @@ function Remove-TestTerminal {
 try {
     New-Item -ItemType Directory -Path $work | Out-Null
     Copy-Item (Join-Path $repo 'hc-claude-session.ps1'), (Join-Path $repo 'hc-claude-resume.ps1') $work
-    $sessionFolder = Join-Path $work 'project'
-    New-Item -ItemType Directory -Path $sessionFolder | Out-Null
-    $transcript = Join-Path $work 'session.jsonl'
-    Set-Content -LiteralPath $transcript -Value '{}'
 
     # --- 1. Resume decision -------------------------------------------------------
     Write-Host '# Get-HcClaudeResumeDecision'
@@ -107,27 +104,114 @@ try {
     . (Join-Path $work 'hc-claude-resume.ps1')
     $env:HC_TERMINAL_ID = $savedTerminal
 
+    # A fake Claude config folder. Project folders are named the way Claude Code names
+    # them, so the session-folder match works exactly as it does on real transcripts.
+    $configDir = Join-Path $work 'config'
+    $projectsRoot = Join-Path $configDir 'projects'
+    $sessionFolder = Join-Path $work 'project'
+    $movedFolder = Join-Path $work 'moved'
+    $deletedFolder = Join-Path $work 'deleted'
+    New-Item -ItemType Directory -Path $sessionFolder, (Join-Path $movedFolder 'sub'), $projectsRoot | Out-Null
+
+    <#
+    .SYNOPSIS
+        Writes a synthetic transcript for a session under the project folder of $ProjectOf and returns its path.
+    .DESCRIPTION
+        Each entry is a folder path, written as a `cwd` entry, or '>' plus a path for a
+        /cd `relocated` entry. Raw lines can be passed with -Extra, appended at the end.
+    #>
+    function New-TestTranscript {
+        param([string]$Id, [string]$ProjectOf, [string[]]$Folders, [string[]]$Extra = @())
+        $dir = Join-Path $projectsRoot (ConvertTo-HcClaudeProjectName -Path $ProjectOf)
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $entries = foreach ($folder in $Folders) {
+            if ($folder.StartsWith('>')) {
+                @{ type = 'relocated'; relocatedCwd = $folder.Substring(1); sessionId = $Id } | ConvertTo-Json -Compress
+            } else {
+                @{ type = 'user'; cwd = $folder; sessionId = $Id } | ConvertTo-Json -Compress
+            }
+        }
+        $path = Join-Path $dir "$Id.jsonl"
+        [IO.File]::WriteAllLines($path, [string[]](@($entries) + $Extra))
+        return $path
+    }
+
+    $idFor = { param([int]$n) '00000000-0000-4000-8000-{0:D12}' -f $n }
+    $transcript = New-TestTranscript -Id $sessionId -ProjectOf $sessionFolder -Folders $sessionFolder
+    $idMoved = & $idFor 11
+    $movedTranscript = New-TestTranscript -Id $idMoved -ProjectOf $movedFolder -Folders $movedFolder
+    $idShellCd = & $idFor 12
+    $shellCdTranscript = New-TestTranscript -Id $idShellCd -ProjectOf $movedFolder -Folders $movedFolder, (Join-Path $movedFolder 'sub'), (Join-Path $movedFolder 'sub')
+    $idRelocated = & $idFor 13
+    $null = New-TestTranscript -Id $idRelocated -ProjectOf $movedFolder -Folders $sessionFolder, ">$movedFolder"
+    $idNoMatch = & $idFor 14
+    $null = New-TestTranscript -Id $idNoMatch -ProjectOf $movedFolder -Folders (Join-Path $movedFolder 'sub')
+    $idDeleted = & $idFor 15
+    $null = New-TestTranscript -Id $idDeleted -ProjectOf $deletedFolder -Folders $deletedFolder
+    $idMissing = & $idFor 16
+    $idCopies = & $idFor 17
+    $olderCopy = New-TestTranscript -Id $idCopies -ProjectOf $sessionFolder -Folders $sessionFolder
+    (Get-Item -LiteralPath $olderCopy).LastWriteTimeUtc = (Get-Date).ToUniversalTime().AddHours(-1)
+    $newerCopy = New-TestTranscript -Id $idCopies -ProjectOf $movedFolder -Folders $movedFolder
+    $idLarge = & $idFor 18
+    $longLine = @{ type = 'tool'; content = ('x' * 2MB) } | ConvertTo-Json -Compress
+    $largeTranscript = New-TestTranscript -Id $idLarge -ProjectOf $movedFolder -Folders $movedFolder, (Join-Path $movedFolder 'sub') -Extra $longLine
+
     $record = {
         param([hashtable]$Labels, [int]$TerminalPid = 100)
         [pscustomobject]@{ pid = $TerminalPid; labels = [pscustomobject]$Labels }
     }
-    $good = @{ 'claude.session' = $sessionId; 'claude.cwd' = $sessionFolder; 'claude.transcript' = $transcript }
+    $labelsFor = {
+        param([string]$Id, [string]$Cwd = $sessionFolder)
+        # claude.transcript names a file that doesn't exist, as stale labels from older versions can.
+        @{ 'claude.session' = $Id; 'claude.cwd' = $Cwd; 'claude.transcript' = (Join-Path $work 'stale.jsonl') }
+    }
+    $decide = {
+        param($Terminal, [hashtable]$Environment = @{})
+        Get-HcClaudeResumeDecision -Terminal $Terminal -ProcessId 100 -Environment $Environment -ProjectsRoot $projectsRoot
+    }
+    $good = & $labelsFor $sessionId
     $cases = @(
         @{ Name = 'no label skips'; Terminal = (& $record @{}); Env = @{}; Expect = 'skip' }
         @{ Name = 'HC_CLAUDE_RESUME=0 skips'; Terminal = (& $record $good); Env = @{ HC_CLAUDE_RESUME = '0' }; Expect = 'skip' }
         @{ Name = 'CLAUDECODE skips'; Terminal = (& $record $good); Env = @{ CLAUDECODE = '1' }; Expect = 'skip' }
         @{ Name = 'pid mismatch skips'; Terminal = (& $record $good 999); Env = @{}; Expect = 'skip' }
-        @{ Name = 'malformed id clears'; Terminal = (& $record @{ 'claude.session' = 'not-a-session'; 'claude.cwd' = $sessionFolder; 'claude.transcript' = $transcript }); Env = @{}; Expect = 'clear' }
-        @{ Name = 'missing cwd clears'; Terminal = (& $record @{ 'claude.session' = $sessionId; 'claude.cwd' = (Join-Path $work 'gone'); 'claude.transcript' = $transcript }); Env = @{}; Expect = 'clear' }
-        @{ Name = 'missing transcript clears'; Terminal = (& $record @{ 'claude.session' = $sessionId; 'claude.cwd' = $sessionFolder; 'claude.transcript' = (Join-Path $work 'gone.jsonl') }); Env = @{}; Expect = 'clear' }
+        @{ Name = 'malformed id clears'; Terminal = (& $record (& $labelsFor 'not-a-session')); Env = @{}; Expect = 'clear' }
+        @{ Name = 'transcript found nowhere clears'; Terminal = (& $record (& $labelsFor $idMissing)); Env = @{}; Expect = 'clear' }
+        @{ Name = 'no session folder and claude.cwd gone clears'; Terminal = (& $record (& $labelsFor $idNoMatch (Join-Path $work 'gone'))); Env = @{}; Expect = 'clear' }
         @{ Name = 'valid record resumes'; Terminal = (& $record $good); Env = @{}; Expect = 'resume' }
     )
     foreach ($case in $cases) {
-        $decision = Get-HcClaudeResumeDecision -Terminal $case.Terminal -ProcessId 100 -Environment $case.Env
+        $decision = & $decide $case.Terminal $case.Env
         Assert-Check "decision: $($case.Name)" ($decision.Action -eq $case.Expect) "(got $($decision.Action): $($decision.Reason))"
     }
-    $decision = Get-HcClaudeResumeDecision -Terminal (& $record $good) -ProcessId 100 -Environment @{}
-    Assert-Check 'decision: resume carries session id and cwd' ($decision.SessionId -eq $sessionId -and $decision.Cwd -eq $sessionFolder)
+    $decision = & $decide (& $record $good)
+    Assert-Check 'decision: resume carries session id, folder and transcript' ($decision.SessionId -eq $sessionId -and $decision.Cwd -eq $sessionFolder -and $decision.Transcript -eq $transcript)
+
+    $folderCases = @(
+        @{ Name = 'moved transcript resumes in the new folder'; Id = $idMoved; Cwd = $movedFolder; Reason = 'folder from transcript'; Transcript = $movedTranscript }
+        @{ Name = 'shell cd into a subfolder is ignored'; Id = $idShellCd; Cwd = $movedFolder; Reason = 'folder from transcript' }
+        @{ Name = '/cd as the last entry gives the relocated folder'; Id = $idRelocated; Cwd = $movedFolder; Reason = 'folder from transcript' }
+        @{ Name = 'no matching folder falls back to claude.cwd'; Id = $idNoMatch; Cwd = $sessionFolder; Reason = 'folder from claude.cwd' }
+        @{ Name = 'deleted session folder falls back to claude.cwd'; Id = $idDeleted; Cwd = $sessionFolder; Reason = 'folder from claude.cwd' }
+        @{ Name = 'two copies: the newer transcript wins'; Id = $idCopies; Cwd = $movedFolder; Reason = 'folder from transcript'; Transcript = $newerCopy }
+        @{ Name = 'large transcript: folder behind a 2 MB line'; Id = $idLarge; Cwd = $movedFolder; Reason = 'folder from transcript' }
+    )
+    foreach ($case in $folderCases) {
+        $decision = & $decide (& $record (& $labelsFor $case.Id))
+        $ok = $decision.Action -eq 'resume' -and $decision.Cwd -eq $case.Cwd -and $decision.Reason -eq $case.Reason
+        if ($case.Transcript) { $ok = $ok -and $decision.Transcript -eq $case.Transcript }
+        Assert-Check "decision: $($case.Name)" $ok "(got $($decision.Action) in '$($decision.Cwd)': $($decision.Reason))"
+    }
+    Assert-Check 'decision: a stale claude.transcript label is ignored' ((& $decide (& $record (& $labelsFor $idMoved))).Action -eq 'resume')
+
+    Write-Host '# Get-HcClaudeSessionFolder and ConvertTo-HcClaudeProjectName'
+    Assert-Check 'project name replaces every non-alphanumeric character' ((ConvertTo-HcClaudeProjectName -Path 'C:\Users\x\my.repo') -eq 'C--Users-x-my-repo')
+    $threw = $false
+    try { $tailFolder = Get-HcClaudeSessionFolder -Path $shellCdTranscript -TailBytes 30 } catch { $threw = $true }
+    Assert-Check 'a tail that starts mid-line does not throw' (-not $threw -and $tailFolder -eq $movedFolder)
+    # Tails of 100 bytes, 1.6 KB and 12.8 KB all fall inside the 2 MB line, so this takes the whole-file stream.
+    Assert-Check 'whole-file stream finds the folder when no tail does' ((Get-HcClaudeSessionFolder -Path $largeTranscript -TailBytes 100) -eq $movedFolder)
 
     # --- 2. Hook against a throwaway terminal -------------------------------------
     Write-Host '# hc-claude-session.ps1 against a throwaway terminal'
@@ -141,9 +225,12 @@ try {
     Assert-Check 'SessionStart from outside the root shell is not labeled' (-not (Get-TestLabels).'claude.session')
     Assert-Check 'SessionStart exits 0 with no stdout' ($result.ExitCode -eq 0 -and -not $result.Stdout)
 
+    # A transcript label left by an older version must be blanked, not kept.
+    hc label $terminalName "claude.transcript=$(Join-Path $work 'stale.jsonl')" | Out-Null
     $null = Invoke-Hook $start -SkipAncestryCheck
     $labels = Get-TestLabels
-    Assert-Check 'SessionStart labels the terminal' ($labels.'claude.session' -eq $sessionId -and $labels.'claude.cwd' -eq $sessionFolder -and $labels.'claude.transcript' -eq $transcript)
+    Assert-Check 'SessionStart labels the session and folder' ($labels.'claude.session' -eq $sessionId -and $labels.'claude.cwd' -eq $sessionFolder)
+    Assert-Check 'SessionStart blanks claude.transcript' (-not $labels.'claude.transcript')
 
     $null = Invoke-Hook @{ hook_event_name = 'SessionEnd'; session_id = $sessionId; reason = 'other' }
     Assert-Check 'SessionEnd reason=other keeps the labels' ((Get-TestLabels).'claude.session' -eq $sessionId)
@@ -176,12 +263,15 @@ try {
     # --- Resume step in the recovered-shell position ------------------------------
     Write-Host '# hc-claude-resume.ps1 in the throwaway terminal'
     $resumeScript = Join-Path $work 'hc-claude-resume.ps1'
-    hc label $terminalName "claude.session=$sessionId" "claude.cwd=$sessionFolder" "claude.transcript=$transcript" | Out-Null
+    # The shell-cd session: its transcript gives the moved folder, while claude.cwd names
+    # another one and Claude's shell last sat in a subfolder. Only the moved folder is right.
+    hc label $terminalName "claude.session=$idShellCd" "claude.cwd=$sessionFolder" "claude.transcript=$(Join-Path $work 'stale.jsonl')" | Out-Null
     # A stand-in claude: the step must call it with --resume <id> from the session folder.
-    hc send $terminalName "function claude { 'FAKE-CLAUDE ' + (`$args -join ' ') + ' AT ' + (Get-Location).Path }; . '$resumeScript'" | Out-Null
-    $screen = Wait-ForScreen -Text "FAKE-CLAUDE --resume $sessionId AT $sessionFolder"
-    Assert-Check 'resume step runs claude --resume <id> in the session folder' ($null -ne $screen)
-    Assert-Check 'resume step prints the resume notice' ($null -ne $screen -and $screen.Contains('Resuming Claude session 00000000'))
+    # CLAUDE_CONFIG_DIR points the step at the fake projects folder, never the real one.
+    hc send $terminalName "`$env:CLAUDE_CONFIG_DIR = '$configDir'; function claude { 'FAKE-CLAUDE ' + (`$args -join ' ') + ' AT ' + (Get-Location).Path }; . '$resumeScript'" | Out-Null
+    $screen = Wait-ForScreen -Text "FAKE-CLAUDE --resume $idShellCd AT $movedFolder"
+    Assert-Check 'resume step runs claude --resume <id> in the folder from the transcript' ($null -ne $screen)
+    Assert-Check 'resume step prints the resume notice with the folder' ($null -ne $screen -and $screen.Contains("Resuming Claude session 00000000 in $movedFolder"))
 
     hc label $terminalName 'claude.session=not-a-session' | Out-Null
     hc send $terminalName "`$global:HcClaudeResumeDone = `$null; . '$resumeScript'" | Out-Null

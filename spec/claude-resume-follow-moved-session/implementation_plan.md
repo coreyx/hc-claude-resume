@@ -86,7 +86,7 @@ None at this time. The folder rule (the session's folder including `/cd`, fallin
 ### Tests
 
 #### [MODIFY] `scratch/test_hc_claude_resume.ps1`
-- [ ] **TASK-6:** Update the existing checks for the new behavior, and add the cases listed under Verification Plan.
+- [x] **TASK-6:** Update the existing checks for the new behavior, and add the cases listed under Verification Plan.
   - Build a fake `<work>/config/projects/` tree whose project folders are named with `ConvertTo-HcClaudeProjectName` from real temp folders. Fill them with synthetic transcripts: minimal JSON lines with `cwd`, `relocatedCwd` and `type` fields.
   - Pass `-ProjectsRoot` to the decision.
   - Set `CLAUDE_CONFIG_DIR` in the throwaway terminal for the live resume-step checks.

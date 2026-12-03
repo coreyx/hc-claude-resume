@@ -95,7 +95,7 @@ None at this time. The two earlier questions are settled:
 ### Tests
 
 #### [MODIFY] `scratch/test_hc_claude_resume.ps1`
-- [ ] **TASK-6:** Add the cases under Verification Plan, and pass `-Mode` in the existing decision cases. The existing cases use `all`, so they keep testing today's path.
+- [x] **TASK-6:** Add the cases under Verification Plan, and pass `-Mode` in the existing decision cases. The existing cases use `all`, so they keep testing today's path.
 
 #### [MODIFY] `scratch/dry_run_resume.ps1`
 - [ ] **TASK-7:** Read the installed mode and pass it to the decision, so the dry run shows `ask`, `resume` or `skip` the way a real recovery would. Print the mode once at the top.

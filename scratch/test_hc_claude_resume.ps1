@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Regression checks for hc-claude-resume: the resume decision, the hook against a
+    Regression checks for hc-claude-resume: the resume decision and modes, the hook against a
     throwaway herdr-core terminal, the resume step itself, and the installer.
 
 .DESCRIPTION
@@ -206,6 +206,43 @@ try {
     }
     Assert-Check 'decision: a stale claude.transcript label is ignored' ((& $decide (& $record (& $labelsFor $idMoved))).Action -eq 'resume')
 
+    Write-Host '# Resume modes'
+    $modeCases = @(
+        @{ Name = 'off'; Mode = 'off' }
+        @{ Name = 'ask'; Mode = 'ask' }
+        @{ Name = 'all'; Mode = 'all' }
+        @{ Name = 'ALL'; Mode = 'all' }
+    )
+    $modePath = Join-Path $work 'mode-test.json'
+    Assert-Check 'mode: a missing file gives ask with no warning' ((Get-HcClaudeResumeMode -ConfigPath $modePath).Mode -eq 'ask' -and -not (Get-HcClaudeResumeMode -ConfigPath $modePath).Warning)
+    foreach ($case in $modeCases) {
+        Set-Content -LiteralPath $modePath -Value "{ `"mode`": `"$($case.Name)`" }"
+        $setting = Get-HcClaudeResumeMode -ConfigPath $modePath
+        Assert-Check "mode: '$($case.Name)' reads as $($case.Mode)" ($setting.Mode -eq $case.Mode -and -not $setting.Warning) "(got $($setting.Mode), warning '$($setting.Warning)')"
+    }
+    foreach ($bad in '{ not json', '{ "mode": "sometimes" }') {
+        Set-Content -LiteralPath $modePath -Value $bad
+        $setting = Get-HcClaudeResumeMode -ConfigPath $modePath
+        Assert-Check "mode: '$bad' gives ask with a warning" ($setting.Mode -eq 'ask' -and $setting.Warning) "(got $($setting.Mode), warning '$($setting.Warning)')"
+    }
+
+    $resumable = & $record $good
+    $modeDecisions = @(
+        @{ Name = 'off skips a resumable record'; Mode = 'off'; Env = @{}; Expect = 'skip' }
+        @{ Name = 'ask offers a resumable record'; Mode = 'ask'; Env = @{}; Expect = 'ask' }
+        @{ Name = 'all resumes a resumable record'; Mode = 'all'; Env = @{}; Expect = 'resume' }
+        @{ Name = 'HC_CLAUDE_RESUME=0 skips under ask'; Mode = 'ask'; Env = @{ HC_CLAUDE_RESUME = '0' }; Expect = 'skip' }
+        @{ Name = 'HC_CLAUDE_RESUME=0 skips under all'; Mode = 'all'; Env = @{ HC_CLAUDE_RESUME = '0' }; Expect = 'skip' }
+    )
+    foreach ($case in $modeDecisions) {
+        $decision = & $decide $resumable $case.Env $case.Mode
+        Assert-Check "decision: $($case.Name)" ($decision.Action -eq $case.Expect) "(got $($decision.Action): $($decision.Reason))"
+    }
+    $decision = & $decide $resumable @{} 'ask'
+    Assert-Check 'decision: ask carries the session, folder and transcript' ($decision.SessionId -eq $sessionId -and $decision.Cwd -eq $sessionFolder -and $decision.Transcript -eq $transcript)
+    Assert-Check 'decision: ask still clears a malformed id' ((& $decide (& $record (& $labelsFor 'not-a-session')) @{} 'ask').Action -eq 'clear')
+    Assert-Check 'decision: ask still clears a session with no transcript' ((& $decide (& $record (& $labelsFor $idMissing)) @{} 'ask').Action -eq 'clear')
+
     Write-Host '# Get-HcClaudeSessionFolder and ConvertTo-HcClaudeProjectName'
     Assert-Check 'project name replaces every non-alphanumeric character' ((ConvertTo-HcClaudeProjectName -Path 'C:\Users\x\my.repo') -eq 'C--Users-x-my-repo')
     $threw = $false
@@ -350,11 +387,18 @@ try {
     Assert-Check 'install copies both scripts' ((Test-Path (Join-Path $installDir 'hc-claude-session.ps1')) -and (Test-Path (Join-Path $installDir 'hc-claude-resume.ps1')))
     Assert-Check 'install backs up settings' (@(Get-ChildItem -LiteralPath $work -Filter 'settings.json.bak-*').Count -ge 1)
 
+    $installedMode = { (Get-Content -Raw -LiteralPath (Join-Path $installDir 'config.json') | ConvertFrom-Json).mode }
+    Assert-Check 'install without -Mode writes ask' ((& $installedMode) -eq 'ask')
+    pwsh @installArgs -Mode all | Out-Null
+    Assert-Check 'install -Mode all writes all' ((& $installedMode) -eq 'all')
+    pwsh @installArgs | Out-Null
+    Assert-Check 'install rerun without -Mode keeps all' ((& $installedMode) -eq 'all')
+
     pwsh @installArgs -Uninstall | Out-Null
     $restoredHooks = (Get-Content -Raw $settingsPath | ConvertFrom-Json -AsHashtable).hooks | ConvertTo-Json -Depth 20 -Compress
     Assert-Check 'uninstall restores the hook arrays' ($restoredHooks -eq $originalHooks)
     Assert-Check 'uninstall restores the profile text' ([IO.File]::ReadAllText($profilePath) -eq $originalProfile)
-    Assert-Check 'uninstall removes the installed scripts' (-not (Test-Path $installDir))
+    Assert-Check 'uninstall removes the installed scripts and the mode file' (-not (Test-Path $installDir))
 } catch {
     $script:Failures++
     Write-Host "FAIL  unexpected error: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

@@ -264,6 +264,9 @@ try {
     # --- Resume step in the recovered-shell position ------------------------------
     Write-Host '# hc-claude-resume.ps1 in the throwaway terminal'
     $resumeScript = Join-Path $work 'hc-claude-resume.ps1'
+    # The step reads its mode from config.json beside the script; 'all' resumes without asking.
+    $modeFile = Join-Path $work 'config.json'
+    Set-Content -LiteralPath $modeFile -Value '{ "mode": "all" }'
     # The shell-cd session: its transcript gives the moved folder, while claude.cwd names
     # another one and Claude's shell last sat in a subfolder. Only the moved folder is right.
     hc label $terminalName "claude.session=$idShellCd" "claude.cwd=$sessionFolder" "claude.transcript=$(Join-Path $work 'stale.jsonl')" | Out-Null
@@ -274,6 +277,39 @@ try {
     Assert-Check 'resume step runs claude --resume <id> in the folder from the transcript' ($null -ne $screen)
     Assert-Check 'resume step prints the resume notice with the folder' ($null -ne $screen -and $screen.Contains("Resuming Claude session 00000000 in $movedFolder"))
 
+    # Mode 'ask': the step prompts, and the answer decides. Clear-Host keeps an earlier
+    # step's output from satisfying the next wait.
+    Set-Content -LiteralPath $modeFile -Value '{ "mode": "ask" }'
+    $rerun = "Clear-Host; `$global:HcClaudeResumeDone = `$null; . '$resumeScript'"
+    $prompt = "Resume Claude session 00000000 in ${movedFolder}?"
+    foreach ($key in 'enter', 'y') {
+        hc label $terminalName "claude.session=$idShellCd" "claude.cwd=$sessionFolder" | Out-Null
+        hc send $terminalName $rerun | Out-Null
+        $screen = Wait-ForScreen -Text '[Y/n]'
+        Assert-Check "ask: the prompt names the session and folder ($key)" ($null -ne $screen -and $screen.Contains($prompt) -and $screen.Contains('(last active ')) "(screen: $screen)"
+        hc keys $terminalName $key | Out-Null
+        $screen = Wait-ForScreen -Text "FAKE-CLAUDE --resume $idShellCd AT $movedFolder"
+        Assert-Check "ask: $key resumes in the session folder" ($null -ne $screen -and $screen.Contains('resume mode: ask'))
+    }
+
+    hc send $terminalName $rerun | Out-Null
+    $null = Wait-ForScreen -Text '[Y/n]'
+    hc keys $terminalName n | Out-Null
+    $screen = Wait-ForScreen -Text 'forgot the session'
+    Assert-Check 'ask: n does not resume' ($null -ne $screen -and -not $screen.Contains('FAKE-CLAUDE'))
+    Assert-Check 'ask: n shows the command to resume by hand' ($null -ne $screen -and $screen.Contains("claude --resume $idShellCd"))
+    Assert-Check 'ask: n clears the record' (-not (Get-TestLabels).'claude.session')
+
+    # Mode 'off': no prompt, no resume, and the record stays for a later mode change.
+    Set-Content -LiteralPath $modeFile -Value '{ "mode": "off" }'
+    hc label $terminalName "claude.session=$idShellCd" "claude.cwd=$sessionFolder" | Out-Null
+    hc send $terminalName "$rerun; 'OFF-DONE'" | Out-Null
+    $screen = Wait-ForScreen -Text 'OFF-DONE'
+    Assert-Check 'off: no prompt and no resume' ($null -ne $screen -and -not $screen.Contains('[Y/n]') -and -not $screen.Contains('FAKE-CLAUDE'))
+    Assert-Check 'off: the record is kept' ((Get-TestLabels).'claude.session' -eq $idShellCd)
+
+    # Mode 'off' leaves every record alone, even a broken one, so clearing is checked under 'all'.
+    Set-Content -LiteralPath $modeFile -Value '{ "mode": "all" }'
     hc label $terminalName 'claude.session=not-a-session' | Out-Null
     hc send $terminalName "`$global:HcClaudeResumeDone = `$null; . '$resumeScript'" | Out-Null
     $screen = Wait-ForScreen -Text 'cleared the recorded session'

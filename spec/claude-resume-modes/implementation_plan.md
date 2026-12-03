@@ -73,7 +73,7 @@ None at this time. The two earlier questions are settled:
   - There is no timeout: it waits for an answer.
   - It reads with `[Console]::ReadKey($true)`, and treats Ctrl+C as a key rather than an exit for the duration of the prompt.
   - If `[Console]::IsInputRedirected` is true, or the session isn't interactive, it returns `$null`. That means nobody can answer, and the caller leaves the record alone.
-- [ ] **TASK-4:** Update `Invoke-HcClaudeResume`.
+- [x] **TASK-4:** Update `Invoke-HcClaudeResume`.
   - Read the mode with `Get-HcClaudeResumeMode` and print its warning if there is one. Pass the mode to the decision.
   - Handle the `ask` action:
     - **Yes:** resume, exactly as `resume` does today.

@@ -12,8 +12,12 @@
     own folder as the transcript records it, so a session moved with /cd comes
     back where it was.
 
-    Outside a herdr-core terminal it returns at once. Set HC_CLAUDE_RESUME=0 to
-    turn it off.
+    What it does with a recorded session depends on the mode in config.json beside
+    this script (see Get-HcClaudeResumeMode):
+      off - nothing; the pane is a plain shell, as Herdr leaves it.
+      ask - asks [Y/n] in the pane first. This is the default.
+      all - resumes straight away.
+    HC_CLAUDE_RESUME=0 forces off. Outside a herdr-core terminal it returns at once.
 #>
 
 <#
@@ -399,6 +403,10 @@ function Read-HcClaudeResumeAnswer {
     Runs once per shell, from the profile. Every failure is caught and reported on
     one line, because a broken profile step must never leave the user without a
     working shell.
+
+    In 'ask' mode, answering no clears the record, so the next recovery doesn't ask
+    about the same session again; the session can still be resumed by hand. When
+    nobody can answer, the record is kept for a later recovery.
 #>
 function Invoke-HcClaudeResume {
     if ([string]::IsNullOrWhiteSpace($env:HC_TERMINAL_ID)) { return }
@@ -407,28 +415,47 @@ function Invoke-HcClaudeResume {
     $global:HcClaudeResumeDone = $true
 
     try {
+        $dim = if ($PSStyle) { $PSStyle.Dim } else { '' }
+        $reset = if ($PSStyle) { $PSStyle.Reset } else { '' }
+
         $json = & hc get $env:HC_TERMINAL_ID --json 2>$null
         if ($LASTEXITCODE -ne 0 -or -not $json) { return }
         $terminal = ($json -join "`n") | ConvertFrom-Json
 
+        $modeSetting = Get-HcClaudeResumeMode -ConfigPath (Join-Path $PSScriptRoot 'config.json')
+        if ($modeSetting.Warning) { Write-Host "hc-claude-resume: $($modeSetting.Warning)" }
+        $mode = $modeSetting.Mode
+
         # Claude Code keeps its data under CLAUDE_CONFIG_DIR when that is set, else ~/.claude.
         $configDir = if ([string]::IsNullOrEmpty($env:CLAUDE_CONFIG_DIR)) { Join-Path $HOME '.claude' } else { $env:CLAUDE_CONFIG_DIR }
-        $decision = Get-HcClaudeResumeDecision -Mode 'all' -Terminal $terminal -ProcessId $PID -ProjectsRoot (Join-Path $configDir 'projects') -Environment @{
+        $decision = Get-HcClaudeResumeDecision -Mode $mode -Terminal $terminal -ProcessId $PID -ProjectsRoot (Join-Path $configDir 'projects') -Environment @{
             HC_CLAUDE_RESUME = $env:HC_CLAUDE_RESUME
             CLAUDECODE       = $env:CLAUDECODE
         }
-        $dim = if ($PSStyle) { $PSStyle.Dim } else { '' }
-        $reset = if ($PSStyle) { $PSStyle.Reset } else { '' }
+
+        $resume = {
+            $short = $decision.SessionId.Substring(0, 8)
+            Write-Host "${dim}Resuming Claude session $short in $($decision.Cwd) (herdr-core recovery, resume mode: $mode).${reset}"
+            Set-Location -LiteralPath $decision.Cwd
+            & claude --resume $decision.SessionId
+        }
+        $clearRecord = { & hc label $env:HC_TERMINAL_ID claude.session= claude.cwd= claude.transcript= 2>$null | Out-Null }
 
         switch ($decision.Action) {
-            'resume' {
-                $short = $decision.SessionId.Substring(0, 8)
-                Write-Host "${dim}Resuming Claude session $short in $($decision.Cwd) (herdr-core recovery). Set HC_CLAUDE_RESUME=0 to disable.${reset}"
-                Set-Location -LiteralPath $decision.Cwd
-                & claude --resume $decision.SessionId
+            'resume' { & $resume }
+            'ask' {
+                $answer = Read-HcClaudeResumeAnswer -Decision $decision
+                if ($answer -eq $true) {
+                    & $resume
+                } elseif ($answer -eq $false) {
+                    & $clearRecord
+                    Write-Host "${dim}hc-claude-resume: not resuming; forgot the session. To resume it later: claude --resume $($decision.SessionId)${reset}"
+                } else {
+                    Write-Host "${dim}hc-claude-resume: not resuming, nobody to ask in this shell; kept the recorded session.${reset}"
+                }
             }
             'clear' {
-                & hc label $env:HC_TERMINAL_ID claude.session= claude.cwd= claude.transcript= 2>$null | Out-Null
+                & $clearRecord
                 Write-Host "${dim}hc-claude-resume: not resuming, $($decision.Reason); cleared the recorded session.${reset}"
             }
         }

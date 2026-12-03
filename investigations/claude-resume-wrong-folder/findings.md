@@ -28,7 +28,7 @@ A third pane in the same Space started in the subfolder and stayed there. Its la
    |---|---|---|---|---|
    | Start in the repo root | `SessionStart` `startup` | root | root project | root project |
    | `/cd spec/demo` | none | – | – | moved to the `spec-demo` project |
-   | `! cd ..` (a shell command) | none | – | – | not moved. Claude reset the shell to `spec\demo` afterwards. |
+   | `cd ..`, run by Claude in its shell | none | – | – | not moved. Claude reset the shell to `spec\demo`, because `..` is outside the session folder (see point 5). |
    | `/compact` | `SessionStart` `compact` | `spec\demo` | `spec-demo` project | `spec-demo` project |
    | `/clear` | `SessionEnd` `clear`, then `SessionStart` `clear` (new id) | `spec\demo` | `spec-demo` project | `spec-demo` project |
    | `/exit` | `SessionEnd` `prompt_input_exit` | `spec\demo` | `spec-demo` project | – |
@@ -36,7 +36,12 @@ A third pane in the same Space started in the subfolder and stayed there. Its la
    | One message, then `/exit` | `SessionEnd` `prompt_input_exit` | root | `spec-demo` project | written to the `spec-demo` file |
 
 4. **What `claude --resume <id>` needs.** It found the session from a different folder than the one whose project holds the transcript. It opened the session in the folder it was run from, and it kept appending to the original file.
-5. **Transcript content.** Every transcript entry carries the session's `cwd` at that point. So the folder a session was last in can be read from the end of its transcript, with no hook involved.
+5. **Transcript content.**
+   - Every transcript entry carries a `cwd`, but it's Claude's *shell* folder at that point, not the session's folder.
+   - A command that `cd`s into a child folder keeps the shell there. Only a `cd` that leaves the session folder, like the `cd ..` above, gets reset.
+   - One long session on this machine changes `cwd` 23 times as its commands moved between subfolders. Its transcript never moved.
+   - The session's folder is what Claude files the transcript under: `~/.claude/projects/<name>/`. `<name>` is the folder path with every character that isn't a letter or digit replaced by `-`. That name matched `claude.cwd` for all 25 recorded panes.
+   - So the session's folder is the most recent `cwd` or `relocatedCwd` in the transcript whose encoded name equals the transcript's project folder.
 
 ## Root Cause(s)
 
@@ -74,16 +79,17 @@ A light-tier fix spec, done before the resume-modes spec because it changes the 
    - Clear the record only when no file is found anywhere.
    - This also fixes panes A and B without any action in those panes.
 2. **Choose the folder from the transcript.**
-   - Read the last `cwd` from the end of the file that was found. That's where the session was when herdr-core stopped, including after a `/cd`.
-   - If that folder no longer exists, fall back to the `claude.cwd` label.
-   - If neither exists, clear the record.
-   - **Your decision:** resume in the session's latest folder, or in the folder it was launched in. Latest is recommended: it's where the conversation itself last was.
+   - Take the most recent `cwd` or `relocatedCwd` whose encoded name matches the transcript's project folder and which still exists. That's the session's folder when herdr-core stopped, including after a `/cd`.
+   - Don't take the transcript's last `cwd`. That follows Claude's shell into whatever subfolder a command `cd`'d to (point 5).
+   - If nothing matches, fall back to the `claude.cwd` label.
+   - If neither works, clear the record.
+   - *Decided:* resume in the session's latest folder, not the launch folder.
 3. **Hook.**
    - Keep recording `claude.session` and `claude.cwd`.
    - Stop depending on `transcript_path`: drop the `claude.transcript` label, or keep it only as a hint the resume step checks first.
    - The `SessionStart` `resume` payload's path can't be trusted, so it mustn't drive a clear.
 4. **Regression script.**
    - A session whose transcript is in a different project folder than its label resumes rather than clears.
-   - The folder is taken from the transcript's last `cwd`.
+   - The folder is the session folder from the transcript, not a subfolder Claude's shell `cd`'d into.
    - A stale `claude.transcript` label doesn't clear the record.
    - A session found nowhere is still cleared.

@@ -85,7 +85,7 @@ None at this time. The two earlier questions are settled:
 ### Installer
 
 #### [MODIFY] `install.ps1`
-- [ ] **TASK-5:** Add `-Mode` (`off`, `ask` or `all`, using `ValidateSet`).
+- [x] **TASK-5:** Add `-Mode` (`off`, `ask` or `all`, using `ValidateSet`).
   - When `-Mode` is given, write `config.json` in the install folder as `{ "mode": "<mode>" }`.
   - When it's omitted, create the file with `ask` only if it doesn't exist.
   - Print the mode in effect.

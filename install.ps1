@@ -8,9 +8,11 @@
       hook that run the installed hc-claude-session.ps1.
     - Adds a marked block to the PowerShell profile that dot-sources the installed
       hc-claude-resume.ps1 when it exists.
+    - Writes the resume mode to config.json in the install folder.
 
     Safe to run again: it replaces its own hook entries and profile block instead
-    of adding second copies, so re-running also updates an older install.
+    of adding second copies, so re-running also updates an older install. A rerun
+    without -Mode keeps the mode already set.
 
 .PARAMETER SettingsPath
     Claude Code's user settings file. Defaults to ~/.claude/settings.json.
@@ -19,11 +21,19 @@
     every pwsh host loads.
 .PARAMETER InstallDir
     Where the scripts are copied. Defaults to ~/.claude/hooks/hc-claude-resume.
+.PARAMETER Mode
+    What a recovered pane does with its recorded Claude session:
+      off - nothing; the pane is a plain shell, as Herdr leaves it.
+      ask - asks [Y/n] in the pane before resuming. The default.
+      all - resumes straight away.
+    When omitted, a fresh install gets 'ask' and a rerun keeps the current mode.
 .PARAMETER Uninstall
-    Removes the hooks, the profile block and the installed scripts instead.
+    Removes the hooks, the profile block and the installed scripts, with the mode file, instead.
 
 .EXAMPLE
     pwsh -NoProfile -File install.ps1
+.EXAMPLE
+    pwsh -NoProfile -File install.ps1 -Mode all
 .EXAMPLE
     pwsh -NoProfile -File install.ps1 -Uninstall
 #>
@@ -32,10 +42,12 @@ param(
     [string]$SettingsPath = (Join-Path $HOME '.claude/settings.json'),
     [string]$ProfilePath = $PROFILE.CurrentUserAllHosts,
     [string]$InstallDir = (Join-Path $HOME '.claude/hooks/hc-claude-resume'),
+    [ValidateSet('off', 'ask', 'all')][string]$Mode,
     [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Uninstall -and $Mode) { throw '-Mode and -Uninstall cannot be used together.' }
 
 # Identifies this tool's hook commands in settings.json. The hook script's file name
 # is used rather than the folder, so entries are found whatever -InstallDir was.
@@ -190,7 +202,37 @@ function Install-ProfileBlock {
 
 <#
 .SYNOPSIS
-    Performs the install: copies the scripts, registers the hooks and adds the profile block.
+    Writes the resume mode to config.json in the install folder, or keeps the one already there.
+.DESCRIPTION
+    The resume step reads this file in every recovered shell. A rerun of the
+    installer must never change a mode the user chose, so the file is only written
+    when -Mode is given or when it doesn't exist yet.
+.OUTPUTS
+    The mode in effect, as written in the file.
+#>
+function Set-HcResumeMode {
+    param(
+        [Parameter(Mandatory)][string]$ConfigPath,
+        [string]$Mode
+    )
+    if ($Mode) {
+        $json = [ordered]@{ mode = $Mode.ToLowerInvariant() } | ConvertTo-Json
+        [IO.File]::WriteAllText($ConfigPath, $json + [Environment]::NewLine, $script:Utf8NoBom)
+        return $Mode.ToLowerInvariant()
+    }
+    if (-not (Test-Path -LiteralPath $ConfigPath)) {
+        return Set-HcResumeMode -ConfigPath $ConfigPath -Mode 'ask'
+    }
+    try {
+        return [string](Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json).mode
+    } catch {
+        return ''
+    }
+}
+
+<#
+.SYNOPSIS
+    Performs the install: copies the scripts, registers the hooks, adds the profile block and sets the mode.
 #>
 function Install-HcClaudeResume {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
@@ -209,6 +251,15 @@ function Install-HcClaudeResume {
 
     Install-ProfileBlock -Path $ProfilePath -ResumeScript (Join-Path $InstallDir 'hc-claude-resume.ps1')
     Write-Host "Added the resume step to $ProfilePath"
+
+    $configPath = Join-Path $InstallDir 'config.json'
+    $how = if ($Mode -or -not (Test-Path -LiteralPath $configPath)) { 'set' } else { 'kept' }
+    $inEffect = Set-HcResumeMode -ConfigPath $configPath -Mode $Mode
+    if ($inEffect -in 'off', 'ask', 'all') {
+        Write-Host "Resume mode: $inEffect ($how in $configPath; change it with -Mode off|ask|all)"
+    } else {
+        Write-Host "Resume mode: $configPath doesn't name off, ask or all, so recovered panes will ask. Fix it with -Mode off|ask|all"
+    }
 }
 
 <#

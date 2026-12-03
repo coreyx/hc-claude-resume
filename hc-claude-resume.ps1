@@ -18,6 +18,45 @@
 
 <#
 .SYNOPSIS
+    Reads the resume mode from the config file beside the installed scripts.
+
+.DESCRIPTION
+    The mode is kept in a file rather than an environment variable because a
+    recovered shell inherits herdr-core's environment from when herdr-core started,
+    so a later `setx` doesn't reach it. A file is read fresh by every shell.
+
+    A missing file means the default, 'ask'. A file that can't be parsed, or names an
+    unknown mode, also gives 'ask', along with a warning for the caller to print. The
+    function prints nothing itself, so every case can be tested.
+
+.PARAMETER ConfigPath
+    The config file, normally config.json beside this script.
+
+.OUTPUTS
+    A hashtable with Mode ('off' | 'ask' | 'all') and Warning (a string, or $null).
+#>
+function Get-HcClaudeResumeMode {
+    param([Parameter(Mandatory)][string]$ConfigPath)
+
+    if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
+        return @{ Mode = 'ask'; Warning = $null }
+    }
+    try {
+        $config = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        return @{ Mode = 'ask'; Warning = "can't read '$ConfigPath' ($($_.Exception.Message)); using mode 'ask'." }
+    }
+    $mode = if ($config -and $config.PSObject.Properties['mode']) { [string]$config.mode } else { '' }
+    # -in compares case-insensitively, so "ALL" is accepted and written back lowercase.
+    if ($mode -in 'off', 'ask', 'all') {
+        return @{ Mode = $mode.ToLowerInvariant(); Warning = $null }
+    }
+    $problem = if ($mode) { "unknown mode '$mode'" } else { 'no mode set' }
+    return @{ Mode = 'ask'; Warning = "$problem in '$ConfigPath'; using mode 'ask'. Use off, ask or all." }
+}
+
+<#
+.SYNOPSIS
     Finds a Claude Code session's transcript by its id, in whichever project folder holds it.
 
 .DESCRIPTION

@@ -56,7 +56,7 @@ None at this time. The two earlier questions are settled:
 ### Resume step
 
 #### [MODIFY] `hc-claude-resume.ps1`
-- [ ] **TASK-1:** Add `Get-HcClaudeResumeMode -ConfigPath <file>`.
+- [x] **TASK-1:** Add `Get-HcClaudeResumeMode -ConfigPath <file>`.
   - It reads `mode` from the JSON file and returns `'off'`, `'ask'` or `'all'`. The comparison ignores case.
   - With a missing file, it returns `ask`.
   - With invalid JSON or an unknown value, it returns `ask` and a `Warning` string. The caller prints the warning, so the function stays testable.

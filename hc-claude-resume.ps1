@@ -232,16 +232,21 @@ function Get-HcClaudeSessionFolder {
     claude.transcript label from earlier versions is ignored: it can name a file that
     has since moved, or one that never existed.
 
-    skip   - resume is switched off; this shell was started by Claude (CLAUDECODE);
-             this is not the terminal's root shell (a nested pwsh); or no session
-             is recorded.
+    skip   - resume is switched off (HC_CLAUDE_RESUME=0 or mode 'off'); this shell
+             was started by Claude (CLAUDECODE); this is not the terminal's root
+             shell (a nested pwsh); or no session is recorded.
     clear  - the recorded session can never be resumed: a malformed id, no
              transcript for it in any project folder, or no session folder in the
              transcript and no claude.cwd folder either.
-    resume - the session resumes in its own folder as of its latest entry (see
-             Get-HcClaudeSessionFolder), or in claude.cwd when the transcript
-             yields none.
+    resume - mode 'all': the session resumes in its own folder as of its latest
+             entry (see Get-HcClaudeSessionFolder), or in claude.cwd when the
+             transcript yields none.
+    ask    - mode 'ask': the same session and folder as 'resume', but the user is
+             asked first. Because clear and skip are decided first, the prompt never
+             offers a session that can't be resumed.
 
+.PARAMETER Mode
+    The resume mode from Get-HcClaudeResumeMode: 'off', 'ask' or 'all'.
 .PARAMETER Terminal
     The terminal record from `hc get <t> --json`, as parsed by ConvertFrom-Json.
 .PARAMETER ProcessId
@@ -252,16 +257,19 @@ function Get-HcClaudeSessionFolder {
     Claude Code's projects folder, where transcripts are looked up.
 
 .OUTPUTS
-    A hashtable with Action ('resume' | 'skip' | 'clear'), Reason, SessionId, Cwd and Transcript.
+    A hashtable with Action ('resume' | 'ask' | 'skip' | 'clear'), Reason, SessionId, Cwd and Transcript.
 #>
 function Get-HcClaudeResumeDecision {
     param(
         [Parameter(Mandatory)]$Terminal,
         [Parameter(Mandatory)][int]$ProcessId,
         [Parameter(Mandatory)][hashtable]$Environment,
-        [Parameter(Mandatory)][string]$ProjectsRoot
+        [Parameter(Mandatory)][string]$ProjectsRoot,
+        [Parameter(Mandatory)][ValidateSet('off', 'ask', 'all')][string]$Mode
     )
 
+    # A session that can be resumed is offered in 'ask' mode, and resumed outright in 'all'.
+    $resumeAction = if ($Mode -eq 'ask') { 'ask' } else { 'resume' }
     $decide = {
         param($Action, $Reason, $SessionId = $null, $Cwd = $null, $Transcript = $null)
         @{ Action = $Action; Reason = $Reason; SessionId = $SessionId; Cwd = $Cwd; Transcript = $Transcript }
@@ -269,6 +277,10 @@ function Get-HcClaudeResumeDecision {
 
     if ([string]$Environment['HC_CLAUDE_RESUME'] -eq '0') {
         return & $decide 'skip' 'HC_CLAUDE_RESUME=0'
+    }
+    # The record is left alone, so switching the mode back later still resumes it.
+    if ($Mode -eq 'off') {
+        return & $decide 'skip' 'resume mode is off'
     }
     if (-not [string]::IsNullOrEmpty([string]$Environment['CLAUDECODE'])) {
         return & $decide 'skip' 'shell started by Claude'
@@ -295,10 +307,10 @@ function Get-HcClaudeResumeDecision {
 
     $sessionFolder = Get-HcClaudeSessionFolder -Path $transcript
     if ($sessionFolder) {
-        return & $decide 'resume' 'folder from transcript' $sessionId $sessionFolder $transcript
+        return & $decide $resumeAction 'folder from transcript' $sessionId $sessionFolder $transcript
     }
     if (-not [string]::IsNullOrEmpty($labelCwd) -and (Test-Path -LiteralPath $labelCwd -PathType Container)) {
-        return & $decide 'resume' 'folder from claude.cwd' $sessionId $labelCwd $transcript
+        return & $decide $resumeAction 'folder from claude.cwd' $sessionId $labelCwd $transcript
     }
     return & $decide 'clear' "no folder for the session, and claude.cwd '$labelCwd' doesn't exist" $sessionId $labelCwd $transcript
 }
@@ -325,7 +337,7 @@ function Invoke-HcClaudeResume {
 
         # Claude Code keeps its data under CLAUDE_CONFIG_DIR when that is set, else ~/.claude.
         $configDir = if ([string]::IsNullOrEmpty($env:CLAUDE_CONFIG_DIR)) { Join-Path $HOME '.claude' } else { $env:CLAUDE_CONFIG_DIR }
-        $decision = Get-HcClaudeResumeDecision -Terminal $terminal -ProcessId $PID -ProjectsRoot (Join-Path $configDir 'projects') -Environment @{
+        $decision = Get-HcClaudeResumeDecision -Mode 'all' -Terminal $terminal -ProcessId $PID -ProjectsRoot (Join-Path $configDir 'projects') -Environment @{
             HC_CLAUDE_RESUME = $env:HC_CLAUDE_RESUME
             CLAUDECODE       = $env:CLAUDECODE
         }

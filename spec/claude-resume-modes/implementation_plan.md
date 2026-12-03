@@ -61,7 +61,7 @@ None at this time. The two earlier questions are settled:
   - With a missing file, it returns `ask`.
   - With invalid JSON or an unknown value, it returns `ask` and a `Warning` string. The caller prints the warning, so the function stays testable.
   - The config path is `Join-Path $PSScriptRoot 'config.json'`, so the file always sits beside the installed script.
-- [ ] **TASK-2:** Make `Get-HcClaudeResumeDecision` aware of the mode, using a new `-Mode` parameter.
+- [x] **TASK-2:** Make `Get-HcClaudeResumeDecision` aware of the mode, using a new `-Mode` parameter.
   - `off` returns `skip` ("resume mode is off"). This check goes after the `HC_CLAUDE_RESUME=0` check, which still wins.
   - In `ask` mode, a record that would resume returns the new action `ask`, with the same `SessionId`, `Cwd` and `Transcript`.
   - In `all` mode, the decision is unchanged.

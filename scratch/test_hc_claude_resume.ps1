@@ -166,9 +166,10 @@ try {
         # claude.transcript names a file that doesn't exist, as stale labels from older versions can.
         @{ 'claude.session' = $Id; 'claude.cwd' = $Cwd; 'claude.transcript' = (Join-Path $work 'stale.jsonl') }
     }
+    # Mode 'all' by default, so the cases below test the path that resumes straight away.
     $decide = {
-        param($Terminal, [hashtable]$Environment = @{})
-        Get-HcClaudeResumeDecision -Terminal $Terminal -ProcessId 100 -Environment $Environment -ProjectsRoot $projectsRoot
+        param($Terminal, [hashtable]$Environment = @{}, [string]$Mode = 'all')
+        Get-HcClaudeResumeDecision -Terminal $Terminal -ProcessId 100 -Environment $Environment -ProjectsRoot $projectsRoot -Mode $Mode
     }
     $good = & $labelsFor $sessionId
     $cases = @(

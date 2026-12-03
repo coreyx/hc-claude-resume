@@ -7,7 +7,7 @@ When herdr-core stops, it ends every program in its terminals. When it starts ag
 hc-claude-resume adds the missing piece on your side, without changing Herdr:
 
 1. **A Claude Code hook** (`hc-claude-session.ps1`). When a session starts, it records the session on its herdr-core terminal as labels. herdr-core keeps labels when it recovers a terminal.
-2. **A PowerShell profile step** (`hc-claude-resume.ps1`). When a recovered terminal's shell starts, it reads those labels, finds the session's transcript, and runs `claude --resume <id>` in the session's folder.
+2. **A PowerShell profile step** (`hc-claude-resume.ps1`). When a recovered terminal's shell starts, it reads those labels, finds the session's transcript, and runs `claude --resume <id>` in the session's folder. By default it asks first (see [Resume modes](#resume-modes)).
 
 It's for Windows, with PowerShell 7 (`pwsh`) as the pane shell. It was built against herdr-core 0.1.22 and herdr-app 0.1.17.
 
@@ -23,9 +23,10 @@ The installer:
 
 - copies the two scripts to `~/.claude/hooks/hc-claude-resume/`;
 - backs up `~/.claude/settings.json` to `settings.json.bak-<timestamp>`, then adds a `SessionStart` and a `SessionEnd` hook. Rewriting the file may change its whitespace;
-- adds a marked block to your PowerShell profile (`$PROFILE.CurrentUserAllHosts`), creating the profile if it doesn't exist.
+- adds a marked block to your PowerShell profile (`$PROFILE.CurrentUserAllHosts`), creating the profile if it doesn't exist;
+- sets the [resume mode](#resume-modes) to `ask`, or to the mode you pass with `-Mode off|ask|all`.
 
-Running it again is safe. It replaces its own entries rather than adding more, so it also updates an older install. Sessions that were already running when you installed aren't recorded; start Claude again in those panes.
+Running it again is safe. It replaces its own entries rather than adding more, so it also updates an older install. A rerun without `-Mode` keeps the mode you already have. Sessions that were already running when you installed aren't recorded; start Claude again in those panes.
 
 ## Uninstall
 
@@ -33,23 +34,46 @@ Running it again is safe. It replaces its own entries rather than adding more, s
 pwsh -NoProfile -File install.ps1 -Uninstall
 ```
 
-This removes the hooks (after another backup), the profile block and the installed scripts. Everything else in both files stays as it was. If the profile held nothing but the block, it is deleted.
+This removes the hooks (after another backup), the profile block, the installed scripts and the mode file. Everything else in both files stays as it was. If the profile held nothing but the block, it is deleted.
 
-## Turning resume off
+## Resume modes
 
-Set the user environment variable `HC_CLAUDE_RESUME` to `0`:
+The mode decides what a recovered pane does with the session it recorded:
 
-```powershell
-setx HC_CLAUDE_RESUME 0
+| Mode | What a recovered pane does |
+|---|---|
+| `off` | Nothing. The pane is a plain shell, as Herdr leaves it. |
+| `ask` | Asks before resuming. This is the default. |
+| `all` | Resumes straight away. |
+
+In `ask` mode, each recovered pane with a session to resume shows:
+
+```
+Resume Claude session 1a2b3c4d in <folder>? (last active 2 h ago) [Y/n]
 ```
 
-Recovered panes then start as plain shells. Sessions are still recorded, so removing the variable turns resume back on.
+- **Enter or `y`** resumes the session.
+- **`n`, Esc or Ctrl+C** gives a plain shell. The pane forgets the session, so the next recovery doesn't ask about it again. The pane prints the `claude --resume <id>` command, in case you want it back later.
 
-`setx` only reaches programs started after it. A recovered shell inherits herdr-core's environment from when herdr-core started, so the change may not apply until herdr-core is started again from a fresh environment, for example after signing out and back in.
+The prompt waits for an answer, with no timeout, so the pane's shell isn't usable until you answer. A session that can't be resumed is never offered. If the shell has no one to ask, for example because its input is redirected, it doesn't resume and keeps the record.
+
+To change the mode, run the installer again:
+
+```powershell
+pwsh -NoProfile -File install.ps1 -Mode all
+```
+
+The mode is kept in `config.json` in `~/.claude/hooks/hc-claude-resume/`, as `{ "mode": "ask" }`, and you can also edit it by hand. Every recovered shell reads the file when it starts, so a change applies at the next recovery. If the file is missing, the mode is `ask`. If it can't be read or names another mode, the mode is also `ask`, and the pane prints a one-line warning.
+
+Sessions are recorded in every mode, including `off`. So after switching from `off` to `ask` or `all`, the next recovery picks up sessions that were recorded while resume was off.
+
+The mode lives in a file, not an environment variable, because a recovered shell inherits herdr-core's environment from when herdr-core started. A change made with `setx` may not reach it until herdr-core is started again from a fresh environment, for example after signing out and back in.
+
+Setting the environment variable `HC_CLAUDE_RESUME` to `0` still forces `off`, whatever the file says.
 
 ## What gets resumed
 
-A recovered pane resumes its session when all of these hold:
+In `ask` or `all` mode, a recovered pane resumes its session when all of these hold:
 
 - Claude was started directly in the pane's own shell.
 - You didn't end the session yourself. `/exit`, Ctrl+D and logging out forget it. `/clear` records the new session that replaces it.

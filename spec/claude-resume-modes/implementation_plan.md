@@ -103,7 +103,7 @@ None at this time. The two earlier questions are settled:
 ### Docs
 
 #### [MODIFY] `README.md`
-- [ ] **TASK-8:** Replace "Turning resume off" with a "Resume modes" section.
+- [x] **TASK-8:** Replace "Turning resume off" with a "Resume modes" section.
   - Cover the three modes, the prompt and its keys, `install.ps1 -Mode`, and the file.
   - Say why it's a file and not an environment variable.
   - Note that `HC_CLAUDE_RESUME=0` still forces `off`.

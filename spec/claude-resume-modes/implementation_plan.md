@@ -66,7 +66,7 @@ None at this time. The two earlier questions are settled:
   - In `ask` mode, a record that would resume returns the new action `ask`, with the same `SessionId`, `Cwd` and `Transcript`.
   - In `all` mode, the decision is unchanged.
   - `clear` and the other `skip` reasons come first in every mode, so the prompt never offers a session that can't be resumed.
-- [ ] **TASK-3:** Add `Read-HcClaudeResumeAnswer -Decision <decision>`, which shows the prompt and returns `$true` to resume.
+- [x] **TASK-3:** Add `Read-HcClaudeResumeAnswer -Decision <decision>`, which shows the prompt and returns `$true` to resume.
   - The prompt is `Resume Claude session <8 chars> in <folder>? (last active <age>) [Y/n] `.
   - `<age>` comes from the transcript's last write time, in minutes, hours or days.
   - Enter, `y` or `Y` means yes. `n`, `N`, Esc and Ctrl+C mean no. Other keys are ignored.

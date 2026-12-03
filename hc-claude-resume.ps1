@@ -317,6 +317,82 @@ function Get-HcClaudeResumeDecision {
 
 <#
 .SYNOPSIS
+    Formats how long ago a time was, for the resume prompt: "5 min ago", "3 h ago" or "2 days ago".
+
+.PARAMETER Time
+    The time, such as a transcript's last write time.
+.PARAMETER Now
+    The current time. Tests pass a fixed value.
+#>
+function Format-HcClaudeAge {
+    param(
+        [Parameter(Mandatory)][datetime]$Time,
+        [datetime]$Now = (Get-Date)
+    )
+
+    $age = $Now - $Time
+    if ($age.TotalMinutes -lt 1) { return 'just now' }
+    if ($age.TotalHours -lt 1) { return '{0} min ago' -f [int][math]::Floor($age.TotalMinutes) }
+    if ($age.TotalHours -lt 48) { return '{0} h ago' -f [int][math]::Floor($age.TotalHours) }
+    return '{0} days ago' -f [int][math]::Floor($age.TotalDays)
+}
+
+<#
+.SYNOPSIS
+    Asks whether to resume the session an 'ask' decision offers, and waits for the answer.
+
+.DESCRIPTION
+    Shows `Resume Claude session <id> in <folder>? (last active <age>) [Y/n]` and
+    reads single keys until one answers. Enter, y or Y mean yes; n, N, Esc and Ctrl+C
+    mean no; anything else is ignored. There is no timeout: a pane nobody has looked
+    at yet waits until someone does, which is the point of asking.
+
+    Ctrl+C is read as a key for the length of the prompt, so it answers no instead
+    of stopping the profile half way.
+
+.PARAMETER Decision
+    An 'ask' decision from Get-HcClaudeResumeDecision.
+
+.OUTPUTS
+    $true to resume, $false not to, or $null when nobody can answer: input is
+    redirected or the shell isn't interactive. The caller then leaves the record alone.
+#>
+function Read-HcClaudeResumeAnswer {
+    param([Parameter(Mandatory)][hashtable]$Decision)
+
+    $nonInteractive = -not [Environment]::UserInteractive -or
+        @([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-noni' }).Count -gt 0
+    if ([Console]::IsInputRedirected -or $nonInteractive) { return $null }
+
+    $age = ''
+    if ($Decision.Transcript -and (Test-Path -LiteralPath $Decision.Transcript -PathType Leaf)) {
+        $age = " (last active $(Format-HcClaudeAge -Time (Get-Item -LiteralPath $Decision.Transcript).LastWriteTime))"
+    }
+    $short = $Decision.SessionId.Substring(0, 8)
+    Write-Host -NoNewline "Resume Claude session $short in $($Decision.Cwd)?$age [Y/n] "
+
+    $savedCtrlC = [Console]::TreatControlCAsInput
+    [Console]::TreatControlCAsInput = $true
+    try {
+        while ($true) {
+            $key = [Console]::ReadKey($true)
+            $isCtrlC = $key.Key -eq [ConsoleKey]::C -and ($key.Modifiers -band [ConsoleModifiers]::Control)
+            if ($key.Key -eq [ConsoleKey]::Enter -or $key.KeyChar -eq 'y') {
+                Write-Host 'y'
+                return $true
+            }
+            if ($key.KeyChar -eq 'n' -or $key.Key -eq [ConsoleKey]::Escape -or $isCtrlC) {
+                Write-Host 'n'
+                return $false
+            }
+        }
+    } finally {
+        [Console]::TreatControlCAsInput = $savedCtrlC
+    }
+}
+
+<#
+.SYNOPSIS
     Reads this terminal's record and acts on Get-HcClaudeResumeDecision: resumes the session, clears stale labels, or does nothing.
 
 .DESCRIPTION

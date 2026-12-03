@@ -69,20 +69,17 @@ These were read-only, using the repo copy, not the installed one.
 
 ## Manual Verification
 1. **Reinstall.** From the repo, run `pwsh -NoProfile -File install.ps1`. The running panes keep the old hook until their next `SessionStart`, and the new resume step applies at the next recovery.
-2. **Dry run, with no restart.** The plan's command reads `.terminals.address`. That doesn't work, because PowerShell resolves `address` to an array method. Use this instead:
+2. **Dry run, with no restart.** At a PowerShell prompt, from the repo folder, run:
 
    ```powershell
-   $env:HC_TERMINAL_ID=''
-   . ~/.claude/hooks/hc-claude-resume/hc-claude-resume.ps1
-   foreach ($a in (hc ls --json | ConvertFrom-Json).terminals | ForEach-Object { $_.'address' }) {
-     $t = hc get $a --json | ConvertFrom-Json
-     if ($t.labels.'claude.session') {
-       "$a " + (Get-HcClaudeResumeDecision -Terminal $t -ProcessId $t.pid -Environment @{} -ProjectsRoot ~/.claude/projects).Reason
-     }
-   }
+   pwsh -NoProfile -File scratch/dry_run_resume.ps1
    ```
 
-   Every recorded pane should report `folder from transcript`.
+   It prints one line per recorded pane: the address, the action, the reason, and the folder the session would resume in. Every pane should show `resume` and `folder from transcript`. It only reads, so it changes no labels and starts nothing.
+
+   This replaces the plan's inline command, which had two problems:
+   - It reads `.terminals.address`, which PowerShell resolves to an array method.
+   - It's too long to paste reliably, because the terminal's line wrapping can break it.
 3. **`/cd`, then compact.** In a throwaway Claude pane, `/cd` into a subfolder, then `/compact`. `hc get <t> --json` should show `claude.cwd` as the subfolder and no `claude.transcript` value.
 4. **Deferred to the stop/start test**, after the resume-modes spec:
    - a pane moved with `/cd` comes back in its new folder;

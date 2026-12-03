@@ -53,7 +53,7 @@ None at this time. The folder rule (the session's folder including `/cd`, fallin
   - Read the last 1 MB of the file. If no folder turns up and the file is larger, stream the whole file. Transcripts reach tens of MB, and the tail almost always holds the answer.
   - Walk the lines from the end. Parse only lines that contain `"cwd"` or `"relocatedCwd"`, and skip any line that doesn't parse, such as a line cut at the start of the tail.
   - Return `relocatedCwd` for a `relocated` entry, otherwise `cwd`. `/cd` writes `relocated` entries, so a session stopped straight after a `/cd` still reports its new folder.
-- [ ] **TASK-8:** Replace `Get-HcClaudeTranscriptCwd` with `Get-HcClaudeSessionFolder -Path <transcript>`. It returns the session's folder, or `$null`.
+- [x] **TASK-8:** Replace `Get-HcClaudeTranscriptCwd` with `Get-HcClaudeSessionFolder -Path <transcript>`. It returns the session's folder, or `$null`.
   - Add `ConvertTo-HcClaudeProjectName -Path <folder>`, which replaces every character that isn't a letter or digit with `-`.
   - A folder is a match when its project name equals the name of the transcript's parent folder, compared case-insensitively, and the folder still exists.
   - Return the most recent matching folder. It can come from `relocatedCwd` (on a `relocated` entry) or from `cwd`.

@@ -56,93 +56,123 @@ function Find-HcClaudeTranscript {
 
 <#
 .SYNOPSIS
-    Returns the folder one transcript line records, or $null when it records none.
+    Returns the name Claude Code gives the project folder for a session folder.
 
 .DESCRIPTION
-    Most transcript entries carry the session's folder at that moment in a top-level
-    `cwd`. A /cd writes a `relocated` entry whose `relocatedCwd` is the new folder.
-    Only top-level fields count: tool results nested inside an entry can contain
-    their own `cwd`, which says nothing about the session.
+    Claude Code files each session's transcript under ~/.claude/projects/<name>/,
+    where <name> is the session folder's path with every character that isn't a
+    letter or digit replaced by '-'. Comparing a folder's name with the transcript's
+    project folder tells whether that folder is the session's own folder.
+    Claude Code appears to shorten names past about 200 characters; such a folder
+    simply never matches, and the caller falls back to the claude.cwd label.
 
-    The cheap substring test keeps a large transcript from being parsed line by line.
-    A line that doesn't parse, such as one cut off at the start of a tail read, is
-    skipped.
+.PARAMETER Path
+    The folder path.
 #>
-function Get-HcTranscriptLineFolder {
-    param([string]$Line)
-
-    if ([string]::IsNullOrEmpty($Line)) { return $null }
-    if ($Line.IndexOf('"cwd"') -lt 0 -and $Line.IndexOf('"relocatedCwd"') -lt 0) { return $null }
-    try {
-        $entry = $Line | ConvertFrom-Json -ErrorAction Stop
-    } catch {
-        return $null
-    }
-    if ($entry -isnot [pscustomobject]) { return $null }
-    if ($entry.type -eq 'relocated' -and -not [string]::IsNullOrEmpty([string]$entry.relocatedCwd)) {
-        return [string]$entry.relocatedCwd
-    }
-    if (-not [string]::IsNullOrEmpty([string]$entry.cwd)) { return [string]$entry.cwd }
-    return $null
+function ConvertTo-HcClaudeProjectName {
+    param([Parameter(Mandatory)][string]$Path)
+    return $Path -replace '[^A-Za-z0-9]', '-'
 }
 
 <#
 .SYNOPSIS
-    Returns the folder a Claude Code session was last in, read from its transcript.
+    Returns every folder a transcript line names in a cwd or relocatedCwd field, in order.
 
 .DESCRIPTION
-    The session's latest folder is where it should resume, including after a /cd,
-    which no hook reports. Transcripts can reach tens of MB, and the answer is almost
-    always near the end, so only the last TailBytes are read first. When the tail holds
-    no folder, for example because one very long tool result fills it, the whole file
-    is streamed instead.
+    A regex is used instead of parsing the JSON, because a large transcript can hold
+    hundreds of thousands of lines. A false hit, such as a cwd inside a tool result,
+    is harmless: a folder counts only if it exists and its project name matches the
+    transcript's project folder.
+#>
+function Get-HcTranscriptLineFolders {
+    param([string]$Line)
+
+    if ([string]::IsNullOrEmpty($Line)) { return }
+    if ($Line.IndexOf('"cwd"') -lt 0 -and $Line.IndexOf('"relocatedCwd"') -lt 0) { return }
+    foreach ($match in [regex]::Matches($Line, '"(?:cwd|relocatedCwd)"\s*:\s*"((?:[^"\\]|\\.)*)"')) {
+        try {
+            [regex]::Unescape($match.Groups[1].Value)
+        } catch {
+        }
+    }
+}
+
+<#
+.SYNOPSIS
+    Returns the folder a Claude Code session belongs to as of its latest transcript entry.
+
+.DESCRIPTION
+    This is the folder to resume in. It is not simply the last cwd in the transcript:
+    each entry's cwd is Claude's shell folder at that moment, and that follows any
+    command that cd's into a subfolder. The session's own folder is the one Claude
+    files the transcript under. /cd moves the transcript and writes a `relocated`
+    entry with relocatedCwd; a shell cd moves neither. So the answer is the most
+    recent folder in the transcript whose project name equals the transcript's
+    project folder and which still exists.
+
+    Transcripts can reach hundreds of MB and the answer is almost always near the
+    end, so only the last TailBytes are read first, then 16 and 128 times that. When
+    no tail holds a match, for example because Claude's shell stayed in a subfolder
+    throughout, the whole file is streamed instead.
 
 .PARAMETER Path
-    The transcript file.
+    The transcript file, as found by Find-HcClaudeTranscript.
 .PARAMETER TailBytes
-    How much of the end of the file to read first.
+    How much of the end of the file to read first. Tests pass a small value to
+    exercise the wider tails and the full stream.
 
 .OUTPUTS
-    The folder as recorded, or $null when the transcript records none.
+    The session folder, or $null when no folder in the transcript qualifies.
 #>
-function Get-HcClaudeTranscriptCwd {
+function Get-HcClaudeSessionFolder {
     param(
         [Parameter(Mandatory)][string]$Path,
         [long]$TailBytes = 1MB
     )
 
+    $projectName = Split-Path -Leaf (Split-Path -Parent $Path)
+    # The same few folders repeat on thousands of lines; test each one only once.
+    $verdicts = @{}
+    $qualifies = {
+        param($Folder)
+        if ([string]::IsNullOrEmpty($Folder)) { return $false }
+        if (-not $verdicts.ContainsKey($Folder)) {
+            $verdicts[$Folder] = ((ConvertTo-HcClaudeProjectName -Path $Folder) -eq $projectName) -and
+                (Test-Path -LiteralPath $Folder -PathType Container)
+        }
+        return $verdicts[$Folder]
+    }
+
     # ReadWrite sharing, in case a Claude still holds the file open.
     $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
     try {
-        if ($stream.Length -gt $TailBytes) {
-            [void]$stream.Seek(-$TailBytes, [IO.SeekOrigin]::End)
+        # Widening tails: Claude's shell can sit in a subfolder for megabytes of
+        # transcript, and reading a large tail is still far cheaper than the whole file.
+        foreach ($window in @($TailBytes, ($TailBytes * 16), ($TailBytes * 128))) {
+            if ($stream.Length -le $window) { break }
+            [void]$stream.Seek(-$window, [IO.SeekOrigin]::End)
             $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $false, 65536, $true)
             $lines = $reader.ReadToEnd() -split "`r?`n"
             $reader.Dispose()
+            # The first line is usually cut off mid-entry; the regex just finds nothing in it.
             for ($i = $lines.Count - 1; $i -ge 0; $i--) {
-                $folder = Get-HcTranscriptLineFolder -Line $lines[$i]
-                if ($folder) { return $folder }
+                $folders = @(Get-HcTranscriptLineFolders -Line $lines[$i])
+                for ($j = $folders.Count - 1; $j -ge 0; $j--) {
+                    if (& $qualifies $folders[$j]) { return $folders[$j] }
+                }
             }
-            [void]$stream.Seek(0, [IO.SeekOrigin]::Begin)
         }
+        [void]$stream.Seek(0, [IO.SeekOrigin]::Begin)
 
-        # Streaming the whole file: remember the last few candidate lines and parse only
-        # those at the end, rather than every line that mentions a folder.
-        $candidates = [Collections.Generic.Queue[string]]::new()
+        $latest = $null
         $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $false, 65536, $true)
         while ($null -ne ($line = $reader.ReadLine())) {
-            if ($line.IndexOf('"cwd"') -ge 0 -or $line.IndexOf('"relocatedCwd"') -ge 0) {
-                $candidates.Enqueue($line)
-                if ($candidates.Count -gt 20) { [void]$candidates.Dequeue() }
+            foreach ($folder in Get-HcTranscriptLineFolders -Line $line) {
+                if (& $qualifies $folder) { $latest = $folder }
             }
         }
         $reader.Dispose()
-        $recent = $candidates.ToArray()
-        for ($i = $recent.Count - 1; $i -ge 0; $i--) {
-            $folder = Get-HcTranscriptLineFolder -Line $recent[$i]
-            if ($folder) { return $folder }
-        }
-        return $null
+        return $latest
     } finally {
         $stream.Dispose()
     }

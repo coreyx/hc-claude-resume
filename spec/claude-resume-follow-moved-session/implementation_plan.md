@@ -78,7 +78,7 @@ None at this time. The folder rule (the session's folder including `/cd`, fallin
 ### Hook
 
 #### [MODIFY] `hc-claude-session.ps1`
-- [ ] **TASK-5:** Stop recording the transcript path.
+- [x] **TASK-5:** Stop recording the transcript path.
   - `Invoke-SessionStart` writes `claude.session` and `claude.cwd`, and sets `claude.transcript` to empty, so a value left over from before the fix is removed.
   - Remove the use of `$Payload.transcript_path`. Update the header and function help to say why: the `resume` payload's path can name a file that doesn't exist, and `/cd` moves the file without telling the hook.
   - `Invoke-SessionEnd` still blanks all three labels.

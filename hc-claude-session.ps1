@@ -6,9 +6,9 @@
 .DESCRIPTION
     herdr-core gives a recovered terminal a fresh shell and never reruns the program
     that was in it, so nothing remembers which Claude session a pane held. This hook
-    runs on Claude Code's SessionStart event and writes the session id, working
-    folder and transcript path onto the terminal as labels (claude.session,
-    claude.cwd, claude.transcript). herdr-core keeps labels across recovery, which
+    runs on Claude Code's SessionStart event and writes the session id and working
+    folder onto the terminal as labels (claude.session, claude.cwd), and blanks the
+    claude.transcript label older versions wrote. herdr-core keeps labels across recovery, which
     lets hc-claude-resume.ps1 resume the session in the recovered shell. On
     SessionEnd it clears those labels when the user quit Claude deliberately.
 
@@ -31,6 +31,7 @@ $ErrorActionPreference = 'Stop'
 # Label keys this hook owns. herdr.* labels belong to herdr-app and are never touched.
 $script:LabelSession = 'claude.session'
 $script:LabelCwd = 'claude.cwd'
+# No longer written, only blanked; see Invoke-SessionStart.
 $script:LabelTranscript = 'claude.transcript'
 
 $script:LogPath = Join-Path $PSScriptRoot 'hook.log'
@@ -166,7 +167,11 @@ function Invoke-SessionStart {
     $labels = [ordered]@{
         $script:LabelSession    = $sessionId
         $script:LabelCwd        = [string]$Payload.cwd
-        $script:LabelTranscript = [string]$Payload.transcript_path
+        # Blanked, not written: earlier versions recorded the transcript path here, and
+        # it can't be trusted. A `resume` payload's transcript_path can name a file that
+        # doesn't exist, and /cd moves the file without any hook event. The resume step
+        # finds the transcript by session id instead.
+        $script:LabelTranscript = ''
     }
     if (Set-HcLabels -TerminalId $terminalId -Labels $labels) {
         Write-HookLog "SessionStart $sessionId labeled (source=$($Payload.source))"

@@ -166,7 +166,7 @@ It blanks `HC_TERMINAL_ID` in its own process, then dot-sources `hc-claude-resum
 ### Hook
 
 #### [MODIFY] `hc-claude-session.ps1`
-- [ ] **TASK-5:** After a successful `SessionStart` label, start an automatic snapshot.
+- [x] **TASK-5:** After a successful `SessionStart` label, start an automatic snapshot.
   - It reads `snapshotMinutes` from `config.json` beside the hook. The hook can't load the resume script, which would run the resume step, so it has its own small reader. A missing or bad value means 5, with a line in `hook.log` for a bad one.
   - It runs only when `snapshotMinutes` isn't 0, `hc-claude-backup.ps1` sits beside the hook, and the newest `auto-*` backup is missing or at least `snapshotMinutes` old. Checking the file time keeps the common case from starting a process.
   - It runs `Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', <backup script>, '-Export', '-Auto'` without waiting.

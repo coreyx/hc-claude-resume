@@ -12,6 +12,10 @@
     lets hc-claude-resume.ps1 resume the session in the recovered shell. On
     SessionEnd it clears those labels when the user quit Claude deliberately.
 
+    After labeling, it starts an automatic backup snapshot (hc-claude-backup.ps1
+    -Export -Auto) in a hidden background process, at most once every
+    snapshotMinutes from config.json. It never waits for the snapshot.
+
     Only a Claude started directly in the terminal's root shell is recorded. The
     hook never writes to stdout, because Claude Code adds SessionStart stdout to the
     model's context, and it always exits 0 so it can never block a session.
@@ -20,10 +24,14 @@
 .PARAMETER SkipAncestryCheck
     Test-only. Skips the process-tree check, so the regression script can feed
     payloads to a throwaway terminal without starting a real Claude.
+.PARAMETER BackupDir
+    Test-only. The backups folder to check and pass to the snapshot, instead of
+    ~/.hc-claude-resume/backups.
 #>
 [CmdletBinding()]
 param(
-    [switch]$SkipAncestryCheck
+    [switch]$SkipAncestryCheck,
+    [string]$BackupDir = (Join-Path $HOME '.hc-claude-resume/backups')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -175,8 +183,61 @@ function Invoke-SessionStart {
     }
     if (Set-HcLabels -TerminalId $terminalId -Labels $labels) {
         Write-HookLog "SessionStart $sessionId labeled (source=$($Payload.source))"
+        Start-AutoSnapshot
     } else {
         Write-HookLog "SessionStart $sessionId failed: hc label exited $LASTEXITCODE"
+    }
+}
+
+<#
+.SYNOPSIS
+    Reads snapshotMinutes from config.json beside this hook, or returns the default of 5.
+.DESCRIPTION
+    The hook can't load hc-claude-backup.ps1's settings reader: that loads the resume
+    script, which would run the resume step in this terminal. So it reads the one key
+    it needs. A bad value is logged and the default used.
+#>
+function Get-SnapshotMinutes {
+    $configPath = Join-Path $PSScriptRoot 'config.json'
+    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { return 5 }
+    try {
+        $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+    } catch {
+        Write-HookLog "can't read config.json; using snapshotMinutes 5"
+        return 5
+    }
+    if (-not ($config -and $config.PSObject.Properties['snapshotMinutes'])) { return 5 }
+    $value = $config.snapshotMinutes
+    if (($value -is [int] -or $value -is [long]) -and $value -ge 0 -and $value -le 1440) { return [int]$value }
+    Write-HookLog "snapshotMinutes '$value' isn't a whole number from 0 to 1440; using 5"
+    return 5
+}
+
+<#
+.SYNOPSIS
+    Starts an automatic backup snapshot in a hidden background process, unless one is recent.
+.DESCRIPTION
+    The newest auto-*.json file's write time is checked here first, so most session
+    starts don't start a process at all. The snapshot itself applies the same check
+    again, skips an unchanged layout and prunes old snapshots. Start-Process doesn't
+    pass this hook's stdout on to the new process, and the hook doesn't wait for it,
+    so Claude is never held up. Any failure is only logged.
+#>
+function Start-AutoSnapshot {
+    try {
+        $backupScript = Join-Path $PSScriptRoot 'hc-claude-backup.ps1'
+        if (-not (Test-Path -LiteralPath $backupScript -PathType Leaf)) { return }
+        $minutes = Get-SnapshotMinutes
+        if ($minutes -eq 0) { return }
+        if (Test-Path -LiteralPath $BackupDir -PathType Container) {
+            $newest = Get-ChildItem -LiteralPath $BackupDir -Filter 'auto-*.json' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($newest -and ((Get-Date) - $newest.LastWriteTime).TotalMinutes -lt $minutes) { return }
+        }
+        $arguments = '-NoProfile -File "{0}" -Export -Auto -BackupDir "{1}"' -f $backupScript, $BackupDir
+        Start-Process -FilePath ([Environment]::ProcessPath) -ArgumentList $arguments -WindowStyle Hidden
+        Write-HookLog 'snapshot started'
+    } catch {
+        Write-HookLog "snapshot not started: $($_.Exception.Message)"
     }
 }
 

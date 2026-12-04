@@ -33,6 +33,9 @@
     With -Import: print the plan and change nothing.
 .PARAMETER ClaudeCommand
     With -Import: the command that resumes a session. Tests pass a stand-in.
+.PARAMETER BackupDir
+    The backups folder. Default: ~/.hc-claude-resume/backups. The hook passes its own,
+    so tests can point both at a temp folder.
 
 .EXAMPLE
     pwsh -NoProfile -File hc-claude-backup.ps1 -Export
@@ -46,13 +49,14 @@ param(
     [string]$Import,
     [switch]$All,
     [switch]$WhatIf,
-    [string]$ClaudeCommand = 'claude'
+    [string]$ClaudeCommand = 'claude',
+    [string]$BackupDir
 )
 
 $script:BackupFormat = 'hc-claude-backup'
 $script:BackupVersion = 1
-$script:DataDir = Join-Path $HOME '.hc-claude-resume'
-$script:BackupDir = Join-Path $script:DataDir 'backups'
+if (-not $BackupDir) { $BackupDir = Join-Path $HOME '.hc-claude-resume/backups' }
+$script:BackupDir = $BackupDir
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 # Every call to hc and herdr-app goes through these, so tests can record or fake them.

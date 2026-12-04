@@ -335,6 +335,60 @@ try {
     }
     Start-Sleep -Seconds 1
     Assert-Check 'live: the test Space is closed again' ((& $findLiveSpace).Count -eq 0)
+
+    # --- 7. Hook starts snapshots --------------------------------------------------
+    Write-Host '# hc-claude-session.ps1 starts snapshots'
+    # A copy of the hook beside a stand-in backup script that records how it was started.
+    $hookDir = Join-Path $work 'hook'
+    $hookBackups = Join-Path $work 'hook-backups'
+    New-Item -ItemType Directory -Path $hookDir, $hookBackups | Out-Null
+    Copy-Item (Join-Path $repo 'hc-claude-session.ps1') $hookDir
+    $marker = Join-Path $hookDir 'started.txt'
+    Set-Content -LiteralPath (Join-Path $hookDir 'hc-claude-backup.ps1') -Value "Set-Content -LiteralPath '$marker' -Value (`$args -join ' ')"
+    $hookConfig = Join-Path $hookDir 'config.json'
+    $hookTerminal = 'hcb-hook-test'
+    hc kill $hookTerminal 2>$null | Out-Null
+    hc rm $hookTerminal 2>$null | Out-Null
+    hc run --bg --keep --no-notify --name $hookTerminal -- pwsh -NoProfile -NoExit | Out-Null
+    $runHook = {
+        Remove-Item -LiteralPath $marker -ErrorAction SilentlyContinue
+        $payload = @{ hook_event_name = 'SessionStart'; session_id = $idA; cwd = $folderA; source = 'startup' } | ConvertTo-Json -Compress
+        $previous = $env:HC_TERMINAL_ID
+        $env:HC_TERMINAL_ID = $hookTerminal
+        try {
+            $stdout = $payload | pwsh -NoProfile -File (Join-Path $hookDir 'hc-claude-session.ps1') -SkipAncestryCheck -BackupDir $hookBackups
+            $exit = $LASTEXITCODE
+        } finally {
+            $env:HC_TERMINAL_ID = $previous
+        }
+        $deadline = (Get-Date).AddSeconds(8)
+        while (-not (Test-Path -LiteralPath $marker) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+        @{ Started = (Test-Path -LiteralPath $marker); Args = if (Test-Path -LiteralPath $marker) { (Get-Content -LiteralPath $marker -Raw).Trim() } else { '' }; Stdout = ($stdout -join ''); Exit = $exit }
+    }
+    try {
+        $run = & $runHook
+        Assert-Check 'hook: with no snapshot yet, SessionStart starts one' ($run.Started -and $run.Args -eq "-Export -Auto -BackupDir $hookBackups") "(args '$($run.Args)')"
+        Assert-Check 'hook: it still exits 0 with no stdout' ($run.Exit -eq 0 -and -not $run.Stdout)
+
+        $recent = Join-Path $hookBackups 'auto-20260101-000000.json'
+        Set-Content -LiteralPath $recent -Value '{}'
+        Assert-Check 'hook: a recent snapshot means none is started' (-not (& $runHook).Started)
+
+        (Get-Item -LiteralPath $recent).LastWriteTime = (Get-Date).AddMinutes(-2)
+        Set-Content -LiteralPath $hookConfig -Value '{ "snapshotMinutes": 1 }'
+        Assert-Check 'hook: snapshotMinutes 1 starts one when the newest is 2 minutes old' ((& $runHook).Started)
+
+        Remove-Item -LiteralPath $recent
+        Set-Content -LiteralPath $hookConfig -Value '{ "snapshotMinutes": 0 }'
+        Assert-Check 'hook: snapshotMinutes 0 never starts one' (-not (& $runHook).Started)
+    } finally {
+        hc kill $hookTerminal 2>$null | Out-Null
+        for ($i = 0; $i -lt 20; $i++) {
+            hc rm $hookTerminal 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep -Milliseconds 250
+        }
+    }
 } catch {
     $script:Failures++
     Write-Host "FAIL  unexpected error: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

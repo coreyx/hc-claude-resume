@@ -191,7 +191,7 @@ It blanks `HC_TERMINAL_ID` in its own process, then dot-sources `hc-claude-resum
 ### Docs
 
 #### [MODIFY] `README.md`
-- [ ] **TASK-8:** Add a "Backup and restore" section.
+- [x] **TASK-8:** Add a "Backup and restore" section.
   - Cover when snapshots are made and kept, where they are, manual export, and import with `-WhatIf` and `-All`.
   - Include the three snapshot settings, with their defaults and installer flags. Turn the resume-modes `config.json` paragraph into one settings table covering all four keys.
   - Explain filling in, and that a restore brings back sessions ended since the backup.

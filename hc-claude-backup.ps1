@@ -14,6 +14,9 @@
     -Import rebuilds what is missing from the Herdr window: Spaces that are gone,
     tabs that are gone, and sessions no longer running in any live terminal. -WhatIf
     shows the plan without changing anything; -All recreates every Space in full.
+    A session that any live terminal carries is running, and is never resumed again,
+    even with -All. The Herdr window must be open, since Spaces, tabs and panes are
+    made with herdr-app; -Export and -WhatIf work without it.
 
     Run it as its own process: pwsh -NoProfile -File hc-claude-backup.ps1 ...
     Loaded with no arguments (dot-sourced), it only defines its functions, which is

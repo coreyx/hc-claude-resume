@@ -281,6 +281,33 @@ try {
     Assert-Check 'splits: siblings are made before any is subdivided' (($calls -join ',') -eq 'right>p0,right>p1,down>p1') "(calls $($calls -join ','))"
     Assert-Check 'splits: each backed-up pane gets its own terminal, in order' ((($built | ForEach-Object { "$($_.Backup.folder)=$($_.Terminal)" }) -join ',') -eq 'a=t0,b=t1,c=t3,d=t2')
 
+    Write-Host '# Initialize-HcPane on a remote shell'
+    # A stand-in hc: `get` reports the shell, `read` a settled screen, `send` is recorded.
+    $sent = [System.Collections.Generic.List[string]]::new()
+    $remoteShell = ''
+    $savedHc = $script:InvokeHc
+    $script:InvokeHc = {
+        param([string[]]$Arguments)
+        $global:LASTEXITCODE = 0
+        switch ($Arguments[0]) {
+            'get' { (@{ argv = @($remoteShell, '-l') } | ConvertTo-Json -Compress) }
+            'read' { '$ ' }
+            'send' { $sent.Add($Arguments[2]) }
+        }
+    }
+    try {
+        $remoteAction = @{ Kind = 'remote-resume'; Session = $idRemote; Folder = "/srv/it's"; Note = '' }
+        $remoteShell = '/usr/bin/bash'
+        $outcome = Initialize-HcPane -Terminal 'box/t9' -Action $remoteAction -ClaudeCommand 'claude'
+        Assert-Check 'remote: on bash, the session is resumed with POSIX quoting' ($sent.Count -eq 1 -and $sent[0] -eq "cd '/srv/it'\''s' && claude --resume $idRemote" -and $outcome -like 'resumed *') "(sent $($sent -join ' | '))"
+        $sent.Clear()
+        $remoteShell = 'fish'
+        $outcome = Initialize-HcPane -Terminal 'box/t9' -Action $remoteAction -ClaudeCommand 'claude'
+        Assert-Check 'remote: on an unknown shell, nothing is sent and the pane stays a shell' ($sent.Count -eq 0 -and $outcome -like "layout only*fish*")
+    } finally {
+        $script:InvokeHc = $savedHc
+    }
+
     # --- 6. Live import ------------------------------------------------------------
     Write-Host '# Import-HcClaudeBackup into the window'
     $liveName = 'hcb-test-' + [guid]::NewGuid().ToString().Substring(0, 8)
@@ -331,10 +358,12 @@ try {
             @($again.Plan | Where-Object { $_.Space.name -eq $liveName })[0].Action -eq 'skip' -and @((& $findLiveSpace)[0].tabs).Count -eq 2)
     } finally {
         $liveSpace = & $findLiveSpace
+        $liveTerminals = @($liveSpace | ForEach-Object { $_.tabs } | ForEach-Object { $_.terminals } | ForEach-Object { [string]$_.terminal })
         foreach ($space in $liveSpace) { $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'space.close', '--id', [string]$space.id, '--confirmed', 'true') }
     }
     Start-Sleep -Seconds 1
-    Assert-Check 'live: the test Space is closed again' ((& $findLiveSpace).Count -eq 0)
+    $stillLive = @($liveTerminals | Where-Object { (hc get $_ --json 2>$null | Out-String) -match '"state":\s*"live"' })
+    Assert-Check 'live: the test Space is closed again, and its terminals are gone' ((& $findLiveSpace).Count -eq 0 -and $liveTerminals.Count -eq 3 -and $stillLive.Count -eq 0) "(terminals $($liveTerminals -join ','); still live $($stillLive -join ','))"
 
     # --- 7. Hook starts snapshots --------------------------------------------------
     Write-Host '# hc-claude-session.ps1 starts snapshots'

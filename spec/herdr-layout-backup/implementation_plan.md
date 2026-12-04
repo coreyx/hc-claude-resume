@@ -186,7 +186,7 @@ It blanks `HC_TERMINAL_ID` in its own process, then dot-sources `hc-claude-resum
 ### Tests
 
 #### [NEW] `scratch/test_hc_claude_backup.ps1`
-- [ ] **TASK-7:** Add the cases under Verification Plan.
+- [x] **TASK-7:** Add the cases under Verification Plan.
 
 ### Docs
 

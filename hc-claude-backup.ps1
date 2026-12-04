@@ -472,6 +472,247 @@ function Export-HcClaudeBackup {
 
 <#
 .SYNOPSIS
+    Maps each Claude session carried by a live terminal to that terminal's address.
+
+.DESCRIPTION
+    This is how the import tells a running session from a missing one. herdr-core
+    keeps a terminal's labels when it brings the terminal back, so a session counts as
+    present from that moment: before its shell starts, while the resume step waits at
+    its prompt, and after Claude is running. The import therefore never starts a second
+    copy of a session the automatic resume is handling.
+
+.PARAMETER Live
+    Address to `hc get` record for the live terminals.
+#>
+function Get-HcPresentSessions {
+    param([Parameter(Mandatory)][hashtable]$Live)
+    $present = @{}
+    foreach ($address in $Live.Keys) {
+        $record = $Live[$address]
+        if ($record.state -and $record.state -ne 'live') { continue }
+        $session = if ($record.labels) { [string]$record.labels.'claude.session' } else { '' }
+        if ($session) { $present[$session] = $address }
+    }
+    return $present
+}
+
+<#
+.SYNOPSIS
+    Compares two folder paths the way the file system does: ignoring case and a trailing separator.
+#>
+function Test-HcSameFolder {
+    param([string]$A, [string]$B)
+    return [string]::Equals($A.TrimEnd('\', '/'), $B.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase)
+}
+
+<#
+.SYNOPSIS
+    Returns the block nodes (panes) of an open tab's layout tree, in order.
+#>
+function Get-HcOpenTabBlocks {
+    param($Node)
+    if (-not $Node) { return }
+    if ($Node.type -eq 'block') { return $Node }
+    foreach ($child in @($Node.children)) { Get-HcOpenTabBlocks -Node $child }
+}
+
+<#
+.SYNOPSIS
+    Decides what the import does with one backed-up pane.
+
+.DESCRIPTION
+    A session is resumed only when nothing is running it already and, for a local
+    session, its transcript still exists; otherwise the pane comes back as a shell and
+    the reason is noted. A remote session is resumed later only if the new terminal's
+    shell turns out to be bash, zsh or sh, since the commands sent are POSIX.
+
+.OUTPUTS
+    A hashtable with Kind ('resume' | 'shell' | 'remote-resume' | 'remote-shell'),
+    Session, Folder (where the shell should be) and Note.
+#>
+function Get-HcPaneAction {
+    param(
+        [Parameter(Mandatory)]$Pane,
+        [string]$Machine,
+        [Parameter(Mandatory)][hashtable]$Present,
+        [Parameter(Mandatory)][string]$ProjectsRoot
+    )
+    $action = @{ Kind = if ($Machine) { 'remote-shell' } else { 'shell' }; Session = $null; Folder = [string]$Pane.folder; Note = '' }
+    $session = [string]$Pane.session
+    if (-not $session) { return $action }
+    if ($Present.ContainsKey($session)) {
+        $action.Note = "session $($session.Substring(0, 8)) already running in $($Present[$session])"
+        return $action
+    }
+    $sessionFolder = if ($Pane.sessionFolder) { [string]$Pane.sessionFolder } else { [string]$Pane.folder }
+    if ($Machine) {
+        $action.Kind = 'remote-resume'
+        $action.Session = $session
+        $action.Folder = $sessionFolder
+        return $action
+    }
+    if (-not (Find-HcClaudeTranscript -SessionId $session -ProjectsRoot $ProjectsRoot)) {
+        $action.Note = "session $($session.Substring(0, 8)): transcript not found"
+        return $action
+    }
+    $action.Kind = 'resume'
+    $action.Session = $session
+    # The session's folder may have been deleted since the backup; Claude still finds the
+    # session from any folder, so the pane's own folder will do.
+    $action.Folder = if (Test-Path -LiteralPath $sessionFolder -PathType Container) { $sessionFolder } else { [string]$Pane.folder }
+    return $action
+}
+
+<#
+.SYNOPSIS
+    Works out what an import would do: which Spaces to create, which open ones to fill in, and which to skip.
+
+.DESCRIPTION
+    A session is present when a live terminal carries it (Get-HcPresentSessions), and
+    missing otherwise. For each backed-up Space:
+      create - no open Space has the same name, folder and machine, or -All is set:
+               every tab and pane is rebuilt.
+      fill   - an open Space matches and something is missing. A backed-up tab is
+               matched to an open tab by name, an unnamed one by position, or else
+               by holding one of its running sessions. A matched tab gets a new pane
+               for each missing session; plain shells aren't added, since they hold
+               nothing to restore. A tab with no match is rebuilt whole.
+      skip   - an open Space matches and nothing is missing.
+    A session that's running anywhere is never resumed, even with -All.
+
+.PARAMETER Backup
+    The backup, as read from its file.
+.PARAMETER Open
+    The current layout document.
+.PARAMETER Live
+    Address to `hc get` record for the live terminals.
+.PARAMETER ProjectsRoot
+    Claude Code's projects folder, to check that local transcripts still exist.
+.PARAMETER All
+    Create every Space, open or not.
+
+.OUTPUTS
+    One hashtable per Space: Action, Space, OpenSpace, Present, Missing, Tabs (tabs to
+    create, each with Tab and Panes) and Fills (each with OpenTab and Panes).
+#>
+function Get-HcClaudeImportPlan {
+    param(
+        [Parameter(Mandatory)]$Backup,
+        [Parameter(Mandatory)]$Open,
+        [Parameter(Mandatory)][hashtable]$Live,
+        [Parameter(Mandatory)][string]$ProjectsRoot,
+        [switch]$All
+    )
+
+    $present = Get-HcPresentSessions -Live $Live
+    foreach ($space in @($Backup.spaces)) {
+        $machine = if ($space.machine) { [string]$space.machine } else { $null }
+        $paneAction = { param($Pane) Get-HcPaneAction -Pane $Pane -Machine $machine -Present $present -ProjectsRoot $ProjectsRoot }
+        $sessions = @(foreach ($tab in @($space.tabs)) { Get-HcBackupPanes -Node $tab.root | Where-Object { $_.session } | ForEach-Object { [string]$_.session } })
+        $entry = @{
+            Action = 'create'; Space = $space; OpenSpace = $null
+            Present = @($sessions | Where-Object { $present.ContainsKey($_) }).Count
+            Missing = @($sessions | Where-Object { -not $present.ContainsKey($_) }).Count
+            Tabs = [System.Collections.Generic.List[object]]::new()
+            Fills = [System.Collections.Generic.List[object]]::new()
+        }
+
+        if (-not $All) {
+            $entry.OpenSpace = @($Open.spaces) | Where-Object {
+                [string]$_.name -ceq [string]$space.name -and (Test-HcSameFolder ([string]$_.folder) ([string]$space.folder)) -and
+                (Get-HcSpaceMachine -Space $_) -eq $machine
+            } | Select-Object -First 1
+        }
+        if (-not $entry.OpenSpace) {
+            foreach ($tab in @($space.tabs)) {
+                $entry.Tabs.Add(@{ Tab = $tab; Panes = @(Get-HcBackupPanes -Node $tab.root | ForEach-Object { & $paneAction $_ }) })
+            }
+            $entry
+            continue
+        }
+
+        $openTabs = @($entry.OpenSpace.tabs)
+        $tabIndex = 0
+        foreach ($tab in @($space.tabs)) {
+            $panes = @(Get-HcBackupPanes -Node $tab.root)
+            $target = $null
+            if ($tab.name) {
+                $target = $openTabs | Where-Object { [string]$_.name -ceq [string]$tab.name } | Select-Object -First 1
+            } elseif ($tabIndex -lt $openTabs.Count -and -not $openTabs[$tabIndex].name) {
+                $target = $openTabs[$tabIndex]
+            }
+            if (-not $target) {
+                $running = @($panes | Where-Object { $_.session -and $present.ContainsKey([string]$_.session) } | ForEach-Object { $present[[string]$_.session] })
+                $target = $openTabs | Where-Object {
+                    $tabTerminals = @(Get-HcOpenTabBlocks -Node $_.root | ForEach-Object { [string]$_.content.terminal })
+                    @($running | Where-Object { $tabTerminals -contains $_ }).Count -gt 0
+                } | Select-Object -First 1
+            }
+            $tabIndex++
+
+            if ($target) {
+                $missing = @($panes | Where-Object { $_.session -and -not $present.ContainsKey([string]$_.session) } | ForEach-Object { & $paneAction $_ })
+                if ($missing.Count -gt 0) { $entry.Fills.Add(@{ OpenTab = $target; Panes = $missing }) }
+            } else {
+                $entry.Tabs.Add(@{ Tab = $tab; Panes = @($panes | ForEach-Object { & $paneAction $_ }) })
+            }
+        }
+        $entry.Action = if ($entry.Tabs.Count -gt 0 -or $entry.Fills.Count -gt 0) { 'fill' } else { 'skip' }
+        $entry
+    }
+}
+
+<#
+.SYNOPSIS
+    Describes one pane action in a line of the import plan.
+#>
+function Format-HcPaneAction {
+    param([Parameter(Mandatory)][hashtable]$Action)
+    $line = switch ($Action.Kind) {
+        'resume' { "resume $($Action.Session.Substring(0, 8)) in $($Action.Folder)" }
+        'remote-resume' { "resume $($Action.Session.Substring(0, 8)) in $($Action.Folder) (remote, if its shell is bash, zsh or sh)" }
+        'remote-shell' { "remote shell in $($Action.Folder)" }
+        default { "shell in $($Action.Folder)" }
+    }
+    if ($Action.Note) { $line += " ($($Action.Note))" }
+    return $line
+}
+
+<#
+.SYNOPSIS
+    Turns an import plan into the lines -WhatIf prints, and the import prints before it acts.
+#>
+function Format-HcClaudeImportPlan {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Plan)
+    $label = { param($Name) if ($Name) { "'$Name'" } else { '(unnamed)' } }
+    foreach ($entry in $Plan) {
+        $space = $entry.Space
+        $where = if ($space.machine) { "$($space.folder) on $($space.machine)" } else { $space.folder }
+        $total = $entry.Present + $entry.Missing
+        switch ($entry.Action) {
+            'create' {
+                $state = if ($entry.Present -gt 0) { ", $($entry.Present) of $total sessions running elsewhere" } else { '' }
+                "Space $(& $label $space.name) in ${where}: create$state"
+            }
+            'skip' { "Space $(& $label $space.name) in ${where}: open, $($entry.Present) of $total sessions running; nothing to do" }
+            'fill' {
+                $resumes = @($entry.Fills | ForEach-Object { $_.Panes } | Where-Object { $_.Kind -like '*resume' }).Count
+                "Space $(& $label $space.name) in ${where}: open, $($entry.Present) of $total sessions running; add $($entry.Tabs.Count) tab(s), resume $resumes session(s) in open tabs"
+            }
+        }
+        foreach ($tab in $entry.Tabs) {
+            "  tab $(& $label $tab.Tab.name): create"
+            foreach ($pane in $tab.Panes) { "    $(Format-HcPaneAction -Action $pane)" }
+        }
+        foreach ($fill in $entry.Fills) {
+            "  open tab $(& $label $fill.OpenTab.name): add panes"
+            foreach ($pane in $fill.Panes) { "    $(Format-HcPaneAction -Action $pane)" }
+        }
+    }
+}
+
+<#
+.SYNOPSIS
     Appends a line to hook.log beside this script, for automatic snapshots, which run with no one watching.
 #>
 function Write-HcBackupLog {

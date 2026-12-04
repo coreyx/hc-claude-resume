@@ -173,6 +173,80 @@ try {
     & $makeSnapshots
     Remove-HcOldSnapshots -BackupDir $pruneDir -KeepSnapshots 3 -KeepDailySnapshots 0 -Now ([datetime]'2026-03-10T21:00:00')
     Assert-Check 'prune: keepSnapshots 3 and keepDailySnapshots 0 keep exactly 3' (@(Get-HcAutoSnapshots -BackupDir $pruneDir).Count -eq 3)
+
+    # --- 4. Import plan ------------------------------------------------------------
+    Write-Host '# Get-HcClaudeImportPlan'
+    # The backup as read back from a file, with a second tab in alpha: one session whose
+    # transcript is gone, and one whose transcript exists.
+    $idNotes = '00000000-0000-4000-8000-0000000000a4'
+    $idGone = '00000000-0000-4000-8000-0000000000a5'
+    $notesDir = Join-Path $projectsRoot (ConvertTo-HcClaudeProjectName -Path $folderA)
+    [IO.File]::WriteAllLines((Join-Path $notesDir "$idNotes.jsonl"), [string[]]@((@{ type = 'user'; cwd = $folderA } | ConvertTo-Json -Compress)))
+    $fromFile = ($backup | ConvertTo-Json -Depth 50) | ConvertFrom-Json
+    $notesTab = ConvertFrom-TestJson (@{ name = 'notes'; root = @{ type = 'row'; children = @(
+        @{ type = 'pane'; folder = $folderA; session = $idNotes; sessionFolder = $folderA }
+        @{ type = 'pane'; folder = $folderA; session = $idGone; sessionFolder = $folderA }
+    ) } } | ConvertTo-Json -Depth 20)
+    $fromFile.spaces[0].tabs = @($fromFile.spaces[0].tabs) + $notesTab
+
+    $openLayout = {
+        param([object[]]$Spaces)
+        ConvertFrom-TestJson (@{ spaces = @($Spaces) } | ConvertTo-Json -Depth 20)
+    }
+    $openAlpha = {
+        param([string[]]$Terminals, [string[]]$TabNames = @('work'))
+        $tabs = foreach ($name in $TabNames) {
+            @{ id = "tb-$name"; name = $name; root = @{ id = "tb-$name"; type = 'row'; children = @(
+                foreach ($t in $Terminals) { @{ id = "p-$t"; type = 'block'; content = @{ terminal = $t } } }
+            ) } }
+        }
+        @{ id = 'sp-open'; name = 'alpha'; folder = ($folderA + '\'); tabs = @($tabs) }
+    }
+    $liveRecord = { param([string]$Session) ConvertFrom-TestJson (@{ state = 'live'; labels = @{ 'claude.session' = $Session } } | ConvertTo-Json) }
+    $plan = { param($Open, [hashtable]$Live = @{}, [switch]$All) @(Get-HcClaudeImportPlan -Backup $fromFile -Open $Open -Live $Live -ProjectsRoot $projectsRoot -All:$All) }
+
+    $result = & $plan (& $openLayout @())
+    $alpha = $result[0]
+    $kinds = @($alpha.Tabs[0].Panes | ForEach-Object { $_.Kind }) -join ','
+    Assert-Check 'plan: with nothing open, every Space is created' (($result | ForEach-Object { $_.Action }) -join ',' -eq 'create,create,create')
+    Assert-Check 'plan: a created tab resumes its sessions and keeps its shells' ($kinds -eq 'resume,resume,shell' -and $alpha.Tabs[0].Panes[1].Folder -eq $movedTo) "(got $kinds)"
+    $notes = $alpha.Tabs[1].Panes
+    Assert-Check 'plan: a session with no transcript becomes a shell, with the reason' ($notes[0].Kind -eq 'resume' -and $notes[1].Kind -eq 'shell' -and $notes[1].Note -like '*transcript not found*')
+    Assert-Check 'plan: a remote session is resumed through the remote shell' ($result[2].Tabs[0].Panes[0].Kind -eq 'remote-resume' -and $result[2].Tabs[0].Panes[0].Folder -eq '/srv/app')
+
+    # alpha is open with both tabs, and every session in it is running.
+    $live = @{ 't1' = (& $liveRecord $idA); 't2' = (& $liveRecord $idMoved); 't7' = (& $liveRecord $idNotes); 't8' = (& $liveRecord $idGone) }
+    $open = & $openLayout @((& $openAlpha @('t1', 't2', 't7', 't8') @('work', 'notes')))
+    $result = & $plan $open $live
+    Assert-Check 'plan: an open Space with everything running is skipped (folder case and trailing slash ignored)' ($result[0].Action -eq 'skip' -and $result[0].Present -eq 4 -and $result[0].Missing -eq 0)
+    Assert-Check 'plan: the other Spaces are still created' ($result[1].Action -eq 'create' -and $result[2].Action -eq 'create')
+
+    # alpha is open with only its first tab, and only one of that tab's sessions running.
+    $open = & $openLayout @((& $openAlpha @('t1')))
+    $result = & $plan $open @{ 't1' = (& $liveRecord $idA) }
+    $fill = $result[0]
+    Assert-Check 'plan: an open Space with something missing is filled' ($fill.Action -eq 'fill' -and $fill.Present -eq 1 -and $fill.Missing -eq 3)
+    Assert-Check 'plan: fill resumes the missing session into its open tab, without adding shells' ($fill.Fills.Count -eq 1 -and $fill.Fills[0].OpenTab.name -eq 'work' -and $fill.Fills[0].Panes.Count -eq 1 -and $fill.Fills[0].Panes[0].Session -eq $idMoved)
+    Assert-Check 'plan: fill recreates the missing tab whole' ($fill.Tabs.Count -eq 1 -and $fill.Tabs[0].Tab.name -eq 'notes' -and $fill.Tabs[0].Panes.Count -eq 2)
+
+    # A session waiting at the ask prompt is carried by its live terminal, so it's present.
+    $open = & $openLayout @((& $openAlpha @('t1', 't2') @('renamed')))
+    $result = & $plan $open @{ 't1' = (& $liveRecord $idA); 't2' = (& $liveRecord $idMoved) }
+    Assert-Check 'plan: a tab is matched by a running session when its name changed' ($result[0].Fills.Count -eq 0 -and $result[0].Tabs.Count -eq 1 -and $result[0].Tabs[0].Tab.name -eq 'notes')
+
+    $result = & $plan $open @{ 't1' = (& $liveRecord $idA); 't2' = (& $liveRecord $idMoved) } -All
+    $kinds = @($result[0].Tabs[0].Panes | ForEach-Object { $_.Kind }) -join ','
+    Assert-Check 'plan: -All creates an open Space, but never resumes a running session' ($result[0].Action -eq 'create' -and $kinds -eq 'shell,shell,shell' -and $result[0].Tabs[0].Panes[0].Note -like '*already running in t1*') "(got $kinds)"
+
+    $unnamed = @{ id = 'sp-b'; name = ''; folder = $folderB; tabs = @(@{ id = 'tb-b'; name = ''; root = @{ id = 'tb-b'; type = 'row'; children = @(@{ id = 'p-b'; type = 'block'; content = @{ terminal = 't9' } }) } }) }
+    $result = & $plan (& $openLayout @($unnamed)) @{}
+    Assert-Check 'plan: an unnamed Space and tab are matched by folder and position' ($result[1].Action -eq 'skip')
+
+    $lines = @(Format-HcClaudeImportPlan -Plan (& $plan (& $openLayout @((& $openAlpha @('t1')))) @{ 't1' = (& $liveRecord $idA) }))
+    Assert-Check 'plan: -WhatIf lines describe each Space, tab and pane' (
+        $lines[0] -like "Space 'alpha' in *: open, 1 of 4 sessions running; add 1 tab(s), resume 1 session(s) in open tabs" -and
+        @($lines | Where-Object { $_ -like '*transcript not found*' }).Count -eq 1 -and
+        @($lines | Where-Object { $_ -like "Space (unnamed) in*: create" }).Count -eq 1) "(lines: $($lines -join ' | '))"
 } catch {
     $script:Failures++
     Write-Host "FAIL  unexpected error: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

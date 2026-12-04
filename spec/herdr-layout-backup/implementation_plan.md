@@ -134,7 +134,7 @@ It blanks `HC_TERMINAL_ID` in its own process, then dot-sources `hc-claude-resum
 
 ### Import
 
-- [ ] **TASK-3:** Add `Get-HcClaudeImportPlan -Backup <obj> -Open <layout doc> -Live <hashtable of address → hc get record> [-All]`.
+- [x] **TASK-3:** Add `Get-HcClaudeImportPlan -Backup <obj> -Open <layout doc> -Live <hashtable of address → hc get record> [-All]`.
   - A session is **present** if any live terminal's `claude.session` equals it, and **missing** otherwise.
   - It returns one entry per Space:
     - **`create`:** no open Space has the same name and folder, or `-All` is set. It lists every tab and pane.

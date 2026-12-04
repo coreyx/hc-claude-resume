@@ -111,7 +111,7 @@ pwsh -NoProfile -File hc-claude-backup.ps1 -Import <file> [-WhatIf] [-All]
 
 It blanks `HC_TERMINAL_ID` in its own process, then dot-sources `hc-claude-resume.ps1` from its own folder to reuse `Find-HcClaudeTranscript` and `Get-HcClaudeSessionFolder`.
 
-- [ ] **TASK-1:** Add `Get-HcLayoutDocument` and `ConvertTo-HcClaudeBackup`.
+- [x] **TASK-1:** Add `Get-HcLayoutDocument` and `ConvertTo-HcClaudeBackup`.
   - `Get-HcLayoutDocument` pipes one `doc.get {name: "herdr-app"}` JSON-RPC request into `hc connect` and returns `result.value`.
   - `ConvertTo-HcClaudeBackup -Layout <doc> -Terminals <hashtable of address → hc get record> -ProjectsRoot <dir>` returns:
     `{ format: "hc-claude-backup", version: 1, created: <ISO time>, spaces: [ { name, folder, machine, tabs: [ { name, root } ] } ] }`

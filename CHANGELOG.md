@@ -15,8 +15,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Resume modes. `off` leaves recovered panes as plain shells. `ask` asks `Resume Claude session … [Y/n]` in each recovered pane, and answering `n` forgets the session. `all` resumes straight away. The mode is kept in `config.json` in the install folder, so every recovered shell sees a change, which `setx` couldn't guarantee.
 - `install.ps1 -Mode off|ask|all` sets the mode. A rerun without `-Mode` keeps it.
 - `scratch/dry_run_resume.ps1` shows what a recovery would do for each recorded pane, under the installed mode, without changing anything.
+- Backup and restore, with `hc-claude-backup.ps1`. `-Export` saves every Herdr Space, its tabs, the panes' split tree, each pane's folder and its Claude session to a JSON file in `~/.hc-claude-resume/backups/`. `-Import <file>` restores what's missing into the Herdr window: Spaces and tabs that are gone, and sessions no running terminal carries. `-WhatIf` previews it, and `-All` recreates every Space. A session that's already running, including one waiting at the `ask` prompt, is never resumed twice.
+- Automatic snapshots. The hook starts a backup in the background as sessions start, at most every 5 minutes. It skips a layout that hasn't changed, and keeps the newest 10 snapshots plus the last of each day for 7 days.
+- `install.ps1 -SnapshotMinutes`, `-KeepSnapshots` and `-KeepDailySnapshots` set how often snapshots are taken and how many are kept. `0` minutes turns them off.
+- A regression script for backups, `scratch/test_hc_claude_backup.ps1`.
 
 ### Changed
+- `install.ps1` now updates `config.json` instead of overwriting it, so a flag changes only its own setting and a rerun without flags changes nothing. A `config.json` it can't read is saved as `config.json.bak-<timestamp>` and replaced.
+- `install.ps1 -Uninstall` leaves your backups in `~/.hc-claude-resume/` and says where they are.
 - Recovered panes now ask before resuming, by default. Run `install.ps1 -Mode all` to resume without asking.
 - The resume notice names the mode and no longer mentions `HC_CLAUDE_RESUME=0`, which still forces `off`.
 

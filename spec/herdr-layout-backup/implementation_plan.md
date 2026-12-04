@@ -145,7 +145,7 @@ It blanks `HC_TERMINAL_ID` in its own process, then dot-sources `hc-claude-resum
     - `shell in <folder>`, with "transcript not found" when a local session can't be resumed;
     - `remote shell`.
   - `-WhatIf` prints this plan and stops. Running without `-WhatIf` prints the same plan, then carries it out.
-- [ ] **TASK-4:** Add `Import-HcClaudeBackup -Path <file> [-All] [-WhatIf] [-ClaudeCommand 'claude']`.
+- [x] **TASK-4:** Add `Import-HcClaudeBackup -Path <file> [-All] [-WhatIf] [-ClaudeCommand 'claude']`.
   - **Checks first.** It rejects a file whose `format` or `version` it doesn't know. If `herdr-app` can't reach the window, it stops with "Open Herdr, then run the import again."
   - **Reading what's open.** It reads the layout with `Get-HcLayoutDocument` and the live terminals with `hc ls` and `hc get`. Then it builds the plan.
   - **`create`:**

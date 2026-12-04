@@ -58,7 +58,9 @@ $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 # Every call to hc and herdr-app goes through these, so tests can record or fake them.
 $script:InvokeHc = { param([string[]]$Arguments) & hc @Arguments }
 $script:InvokeHcConnect = { param([string]$Request) $Request | & hc connect }
-$script:InvokeHerdrApp = { param([string[]]$Arguments) & herdr-app @Arguments }
+# herdr-app.exe is a Windows GUI program. PowerShell waits for one, and keeps its
+# output, only when the output is piped; otherwise herdr-app fails writing to a closed pipe.
+$script:InvokeHerdrApp = { param([string[]]$Arguments) & herdr-app @Arguments 2>&1 | Out-String }
 
 # The resume step's transcript helpers are reused. It runs the resume step when it is
 # loaded inside a herdr-core terminal, so HC_TERMINAL_ID is blanked while it loads.
@@ -713,6 +715,315 @@ function Format-HcClaudeImportPlan {
 
 <#
 .SYNOPSIS
+    Reads a backup file and checks that this script understands it.
+#>
+function Read-HcClaudeBackup {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "no backup file at '$Path'" }
+    try {
+        $backup = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    } catch {
+        throw "'$Path' isn't valid JSON: $($_.Exception.Message)"
+    }
+    if (-not $backup -or $backup.format -ne $script:BackupFormat) { throw "'$Path' isn't an hc-claude-backup file" }
+    if ($backup.version -ne $script:BackupVersion) { throw "'$Path' is backup version $($backup.version); this script reads version $script:BackupVersion" }
+    return $backup
+}
+
+<#
+.SYNOPSIS
+    Reads `hc get` for every live terminal, and every terminal the open layout shows.
+
+.DESCRIPTION
+    `hc ls` lists this computer's live terminals, including ones without a pane; the
+    layout adds remote terminals shown in the window. Their labels say which sessions
+    are running (Get-HcPresentSessions).
+#>
+function Get-HcLiveTerminals {
+    param([Parameter(Mandatory)]$Open)
+    $addresses = [System.Collections.Generic.List[string]]::new()
+    $listed = & $script:InvokeHc @('ls', '--json') 2>$null
+    if ($LASTEXITCODE -eq 0 -and $listed) {
+        foreach ($terminal in @((($listed -join "`n") | ConvertFrom-Json).terminals)) {
+            if ($terminal.state -eq 'live') { $addresses.Add([string]$terminal.address) }
+        }
+    }
+    foreach ($space in @($Open.spaces)) {
+        foreach ($tab in @($space.tabs)) {
+            foreach ($address in Get-HcLayoutTerminals -Node $tab.root) { if (-not $addresses.Contains($address)) { $addresses.Add($address) } }
+        }
+    }
+    $live = @{}
+    foreach ($address in $addresses) {
+        $json = & $script:InvokeHc @('get', $address, '--json') 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $json) { continue }
+        $record = ($json -join "`n") | ConvertFrom-Json
+        if ($record.state -eq 'live') { $live[$address] = $record }
+    }
+    return $live
+}
+
+<#
+.SYNOPSIS
+    Runs a herdr-app command and returns its JSON answer, or throws with its error.
+#>
+function Invoke-HcHerdrAppCommand {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    $output = & $script:InvokeHerdrApp $Arguments 2>&1
+    $text = ($output | ForEach-Object { "$_" }) -join "`n"
+    $answer = $null
+    try { $answer = $text | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($LASTEXITCODE -ne 0 -or -not $answer -or $answer.error) {
+        $message = if ($answer -and $answer.error) { $answer.error } else { $text.Trim() }
+        throw "herdr-app $($Arguments[0..1] -join ' ') failed: $message"
+    }
+    return $answer
+}
+
+<#
+.SYNOPSIS
+    Finds the pane that shows a terminal, from `herdr-app ls`.
+.DESCRIPTION
+    space.new and tab.new return the new terminal but not its pane, which pane.split needs.
+#>
+function Get-HcPaneForTerminal {
+    param([Parameter(Mandatory)][string]$Terminal)
+    $listing = Invoke-HcHerdrAppCommand -Arguments @('ls')
+    foreach ($space in @($listing.spaces)) {
+        foreach ($tab in @($space.tabs)) {
+            foreach ($entry in @($tab.terminals)) { if ($entry.terminal -eq $Terminal) { return [string]$entry.pane } }
+        }
+    }
+    throw "herdr-app ls shows no pane for terminal $Terminal"
+}
+
+<#
+.SYNOPSIS
+    Splits a pane and returns the new pane and terminal.
+#>
+function New-HcSplitPane {
+    param([Parameter(Mandatory)][string]$Pane, [Parameter(Mandatory)][string]$Direction)
+    $answer = Invoke-HcHerdrAppCommand -Arguments @('do', 'pane.split', '--direction', $Direction, '--pane', $Pane)
+    return @{ Pane = [string]$answer.pane; Terminal = [string]$answer.terminal }
+}
+
+<#
+.SYNOPSIS
+    Rebuilds a backed-up tab tree inside an existing pane, splitting it as the tree says.
+
+.DESCRIPTION
+    The node takes the given pane. For a container, each later child gets its pane by
+    splitting the previous child's pane before any child is subdivided, so siblings
+    stay siblings: a row splits right and a column splits down. An unknown container
+    type splits right, with a warning. Herdr decides the sizes.
+
+.OUTPUTS
+    One hashtable per backed-up pane, in order: Pane, Terminal and Backup (the backed-up pane).
+#>
+function New-HcTabPanes {
+    param(
+        [Parameter(Mandatory)]$Node,
+        [Parameter(Mandatory)][string]$Pane,
+        [Parameter(Mandatory)][string]$Terminal
+    )
+    if ($Node.type -eq 'pane') { return @{ Pane = $Pane; Terminal = $Terminal; Backup = $Node } }
+
+    $direction = switch ($Node.type) { 'row' { 'right' } 'column' { 'down' } default { 'right' } }
+    if ($Node.type -notin 'row', 'column') { Write-Host "hc-claude-backup: unknown layout type '$($Node.type)'; splitting right" }
+    $children = @($Node.children)
+    $slots = [System.Collections.Generic.List[hashtable]]::new()
+    $slots.Add(@{ Pane = $Pane; Terminal = $Terminal })
+    for ($i = 1; $i -lt $children.Count; $i++) {
+        $slots.Add((New-HcSplitPane -Pane $slots[$i - 1].Pane -Direction $direction))
+    }
+    for ($i = 0; $i -lt $children.Count; $i++) {
+        New-HcTabPanes -Node $children[$i] -Pane $slots[$i].Pane -Terminal $slots[$i].Terminal
+    }
+}
+
+<#
+.SYNOPSIS
+    Waits until a new terminal's shell has drawn its prompt, so the text sent next isn't lost.
+
+.DESCRIPTION
+    `hc wait --output` only sees output printed after it starts, which can miss a
+    prompt that's already there, so the screen is polled instead: ready means it shows
+    something and hasn't changed for half a second. After the timeout it carries on;
+    a shell still starting keeps typed text in its input buffer anyway.
+#>
+function Wait-HcShellReady {
+    param([Parameter(Mandatory)][string]$Terminal, [int]$Seconds = 15)
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    $last = $null
+    while ((Get-Date) -lt $deadline) {
+        $screen = ((& $script:InvokeHc @('read', $Terminal, '--lines', '20') 2>$null) -join "`n").Trim()
+        if ($screen -and $screen -eq $last) { return }
+        $last = $screen
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+<#
+.SYNOPSIS
+    Quotes text for a single-quoted string in PowerShell or a POSIX shell.
+#>
+function ConvertTo-HcQuoted {
+    param([string]$Text, [switch]$Posix)
+    if ($Posix) { return "'" + ($Text -replace "'", "'\''") + "'" }
+    return "'" + ($Text -replace "'", "''") + "'"
+}
+
+<#
+.SYNOPSIS
+    Puts a new pane's shell in its folder and, for a session, resumes it there.
+
+.DESCRIPTION
+    The command is typed into the pane's own shell with `hc send` rather than given to
+    herdr-app as the pane's program. herdr-app runs a program inside the pane's shell,
+    so a shell given there would be nested, and the hook ignores a Claude started in a
+    nested shell; typed into the pane's shell, Claude is recorded as usual.
+    A remote pane gets POSIX commands, and only when its shell is bash, zsh or sh.
+
+.OUTPUTS
+    A short description of what happened, for the summary.
+#>
+function Initialize-HcPane {
+    param(
+        [Parameter(Mandatory)][string]$Terminal,
+        [Parameter(Mandatory)][hashtable]$Action,
+        [Parameter(Mandatory)][string]$ClaudeCommand
+    )
+    Wait-HcShellReady -Terminal $Terminal
+    $remote = $Action.Kind -like 'remote-*'
+    if ($remote) {
+        $json = & $script:InvokeHc @('get', $Terminal, '--json') 2>$null
+        $argv0 = if ($json) { [string]@((($json -join "`n") | ConvertFrom-Json).argv)[0] } else { '' }
+        $shell = [IO.Path]::GetFileNameWithoutExtension($argv0)
+        if ($shell -notin 'bash', 'zsh', 'sh') { return "layout only: remote shell '$shell' isn't bash, zsh or sh" }
+        $command = 'cd ' + (ConvertTo-HcQuoted $Action.Folder -Posix)
+        if ($Action.Kind -eq 'remote-resume') { $command += " && $ClaudeCommand --resume $($Action.Session)" }
+    } else {
+        $command = 'Set-Location -LiteralPath ' + (ConvertTo-HcQuoted $Action.Folder)
+        if ($Action.Kind -eq 'resume') { $command += "; $ClaudeCommand --resume $($Action.Session)" }
+    }
+    & $script:InvokeHc @('send', $Terminal, $command) 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { return "couldn't send to ${Terminal}" }
+    if ($Action.Session) { return "resumed $($Action.Session.Substring(0, 8)) in $($Action.Folder)" }
+    return "shell in $($Action.Folder)"
+}
+
+<#
+.SYNOPSIS
+    Restores what's missing from a backup into the Herdr window.
+
+.DESCRIPTION
+    Prints the plan from Get-HcClaudeImportPlan, then, unless -WhatIf is set, carries it
+    out: creates Spaces and tabs with herdr-app (without moving the view), splits panes,
+    and types each pane's folder change and resume command into its shell. Just before
+    a Space's panes are started, the running sessions are read again, so a session the
+    automatic resume started meanwhile is left alone.
+
+.PARAMETER Path
+    The backup file.
+.PARAMETER All
+    Create every Space, open or not.
+.PARAMETER WhatIf
+    Print the plan and change nothing.
+.PARAMETER ClaudeCommand
+    The command that resumes a session. Tests pass a stand-in.
+.PARAMETER ProjectsRoot
+    Claude Code's projects folder. Default: under CLAUDE_CONFIG_DIR, else ~/.claude.
+
+.OUTPUTS
+    A hashtable with the Plan and Lines: the plan lines, then a summary line per change.
+#>
+function Import-HcClaudeBackup {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [switch]$All,
+        [switch]$WhatIf,
+        [string]$ClaudeCommand = 'claude',
+        [string]$ProjectsRoot
+    )
+    if (-not $ProjectsRoot) {
+        $configDir = if ([string]::IsNullOrEmpty($env:CLAUDE_CONFIG_DIR)) { Join-Path $HOME '.claude' } else { $env:CLAUDE_CONFIG_DIR }
+        $ProjectsRoot = Join-Path $configDir 'projects'
+    }
+    $backup = Read-HcClaudeBackup -Path $Path
+    if (-not $WhatIf) {
+        & $script:InvokeHerdrApp @('status') *> $null
+        if ($LASTEXITCODE -ne 0) { throw 'Open Herdr, then run the import again.' }
+    }
+
+    $open = Get-HcLayoutDocument
+    $plan = @(Get-HcClaudeImportPlan -Backup $backup -Open $open -Live (Get-HcLiveTerminals -Open $open) -ProjectsRoot $ProjectsRoot -All:$All)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    foreach ($line in Format-HcClaudeImportPlan -Plan $plan) { $lines.Add($line) }
+    if ($WhatIf) { return @{ Plan = $plan; Lines = $lines } }
+
+    foreach ($entry in $plan) {
+        if ($entry.Action -eq 'skip') { continue }
+        $space = $entry.Space
+        $machine = if ($space.machine) { [string]$space.machine } else { $null }
+        $panes = [System.Collections.Generic.List[hashtable]]::new()
+        $tabs = @($entry.Tabs)
+
+        if ($entry.Action -eq 'create') {
+            $spaceArgs = @('do', 'space.new', '--folder', [string]$space.folder, '--focus', 'false')
+            if ($space.name) { $spaceArgs += @('--name', [string]$space.name) }
+            if ($tabs.Count -gt 0 -and $tabs[0].Tab.name) { $spaceArgs += @('--tab', [string]$tabs[0].Tab.name) }
+            if ($machine) { $spaceArgs += @('--machine', $machine) }
+            $created = Invoke-HcHerdrAppCommand -Arguments $spaceArgs
+            $spaceId = [string]$created.space
+            $first = @{ Terminal = [string]$created.terminal }
+            $lines.Add("created Space $(if ($space.name) { "'$($space.name)'" } else { '(unnamed)' })")
+        } else {
+            $spaceId = [string]$entry.OpenSpace.id
+            $first = $null
+        }
+
+        foreach ($tab in $tabs) {
+            if ($first) {
+                $terminal = $first.Terminal
+                $first = $null
+            } else {
+                $tabArgs = @('do', 'tab.new', '--space', $spaceId, '--folder', [string]$space.folder, '--focus', 'false')
+                if ($tab.Tab.name) { $tabArgs += @('--name', [string]$tab.Tab.name) }
+                $terminal = [string](Invoke-HcHerdrAppCommand -Arguments $tabArgs).terminal
+            }
+            $built = @(New-HcTabPanes -Node $tab.Tab.root -Pane (Get-HcPaneForTerminal -Terminal $terminal) -Terminal $terminal)
+            for ($i = 0; $i -lt $built.Count; $i++) { $panes.Add(@{ Terminal = $built[$i].Terminal; Action = $tab.Panes[$i] }) }
+        }
+        foreach ($fill in $entry.Fills) {
+            $lastPane = [string]@(Get-HcOpenTabBlocks -Node $fill.OpenTab.root)[-1].id
+            foreach ($action in $fill.Panes) {
+                $split = New-HcSplitPane -Pane $lastPane -Direction 'right'
+                $lastPane = $split.Pane
+                $panes.Add(@{ Terminal = $split.Terminal; Action = $action })
+            }
+        }
+
+        # Read the running sessions again just before starting any, so one the automatic
+        # resume started while this Space was being built isn't started twice.
+        $present = Get-HcPresentSessions -Live (Get-HcLiveTerminals -Open (Get-HcLayoutDocument))
+        foreach ($pane in $panes) {
+            $action = $pane.Action
+            if ($action.Session -and $present.ContainsKey($action.Session)) {
+                $action = $action.Clone()
+                $action.Note = "session $($action.Session.Substring(0, 8)) started meanwhile in $($present[$action.Session])"
+                $action.Kind = if ($machine) { 'remote-shell' } else { 'shell' }
+                $action.Session = $null
+            }
+            $outcome = Initialize-HcPane -Terminal $pane.Terminal -Action $action -ClaudeCommand $ClaudeCommand
+            if ($action.Note) { $outcome += " ($($action.Note))" }
+            $lines.Add("  $($pane.Terminal): $outcome")
+        }
+    }
+    return @{ Plan = $plan; Lines = $lines }
+}
+
+<#
+.SYNOPSIS
     Appends a line to hook.log beside this script, for automatic snapshots, which run with no one watching.
 #>
 function Write-HcBackupLog {
@@ -747,6 +1058,28 @@ function Invoke-HcClaudeBackupExport {
     Write-Host "Backed up $($counts.Spaces) Spaces, $($counts.Panes) panes and $($counts.Sessions) Claude sessions to $($result.Path)"
 }
 
+<#
+.SYNOPSIS
+    Runs -Import from the command line: prints the plan, then what was done.
+#>
+function Invoke-HcClaudeBackupImport {
+    param([Parameter(Mandatory)][string]$Path, [switch]$All, [switch]$WhatIf, [string]$ClaudeCommand = 'claude')
+    try {
+        $result = Import-HcClaudeBackup -Path $Path -All:$All -WhatIf:$WhatIf -ClaudeCommand $ClaudeCommand
+    } catch {
+        Write-Host "hc-claude-backup: import failed: $($_.Exception.Message)"
+        exit 1
+    }
+    $result.Lines | ForEach-Object { Write-Host $_ }
+    if ($WhatIf) { Write-Host 'Nothing was changed (-WhatIf).' }
+}
+
+if ($Export -and $Import) {
+    Write-Host 'hc-claude-backup: use -Export or -Import, not both.'
+    exit 1
+}
 if ($Export) {
     Invoke-HcClaudeBackupExport -Path $Path -Auto:$Auto
+} elseif ($Import) {
+    Invoke-HcClaudeBackupImport -Path $Import -All:$All -WhatIf:$WhatIf -ClaudeCommand $ClaudeCommand
 }

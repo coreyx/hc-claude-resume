@@ -247,10 +247,107 @@ try {
         $lines[0] -like "Space 'alpha' in *: open, 1 of 4 sessions running; add 1 tab(s), resume 1 session(s) in open tabs" -and
         @($lines | Where-Object { $_ -like '*transcript not found*' }).Count -eq 1 -and
         @($lines | Where-Object { $_ -like "Space (unnamed) in*: create" }).Count -eq 1) "(lines: $($lines -join ' | '))"
+
+    Write-Host '# Read-HcClaudeBackup'
+    $badFile = Join-Path $work 'bad.json'
+    foreach ($bad in @(@{ Name = 'another format'; Json = '{ "format": "other", "version": 1 }' }, @{ Name = 'a newer version'; Json = '{ "format": "hc-claude-backup", "version": 2 }' }, @{ Name = 'not JSON'; Json = '{ nope' })) {
+        Set-Content -LiteralPath $badFile -Value $bad.Json
+        $refused = $false
+        try { $null = Read-HcClaudeBackup -Path $badFile } catch { $refused = $true }
+        Assert-Check "read: a file with $($bad.Name) is refused" $refused
+    }
+
+    # --- 5. Split sequence ---------------------------------------------------------
+    Write-Host '# New-HcTabPanes'
+    $calls = [System.Collections.Generic.List[string]]::new()
+    $savedRunner = $script:InvokeHerdrApp
+    $script:InvokeHerdrApp = {
+        param([string[]]$Arguments)
+        $calls.Add("$($Arguments[3])>$($Arguments[5])")
+        $global:LASTEXITCODE = 0
+        '{{ "pane": "p{0}", "terminal": "t{0}" }}' -f $calls.Count
+    }
+    try {
+        # A row of three panes whose second is a column of two.
+        $tree = ConvertFrom-TestJson (@{ type = 'row'; children = @(
+            @{ type = 'pane'; folder = 'a' }
+            @{ type = 'column'; children = @(@{ type = 'pane'; folder = 'b' }, @{ type = 'pane'; folder = 'c' }) }
+            @{ type = 'pane'; folder = 'd' }
+        ) } | ConvertTo-Json -Depth 20)
+        $built = @(New-HcTabPanes -Node $tree -Pane 'p0' -Terminal 't0')
+    } finally {
+        $script:InvokeHerdrApp = $savedRunner
+    }
+    Assert-Check 'splits: siblings are made before any is subdivided' (($calls -join ',') -eq 'right>p0,right>p1,down>p1') "(calls $($calls -join ','))"
+    Assert-Check 'splits: each backed-up pane gets its own terminal, in order' ((($built | ForEach-Object { "$($_.Backup.folder)=$($_.Terminal)" }) -join ',') -eq 'a=t0,b=t1,c=t3,d=t2')
+
+    # --- 6. Live import ------------------------------------------------------------
+    Write-Host '# Import-HcClaudeBackup into the window'
+    $liveName = 'hcb-test-' + [guid]::NewGuid().ToString().Substring(0, 8)
+    $liveFolder = Join-Path $work 'live'
+    $liveSub = Join-Path $liveFolder 'sub'
+    New-Item -ItemType Directory -Path $liveSub | Out-Null
+    $idLive = '00000000-0000-4000-8000-0000000000b1'
+    $liveProjectDir = Join-Path $projectsRoot (ConvertTo-HcClaudeProjectName -Path $liveFolder)
+    New-Item -ItemType Directory -Force -Path $liveProjectDir | Out-Null
+    [IO.File]::WriteAllLines((Join-Path $liveProjectDir "$idLive.jsonl"), [string[]]@((@{ type = 'user'; cwd = $liveFolder } | ConvertTo-Json -Compress)))
+    $fake = Join-Path $work 'fake-claude.ps1'
+    Set-Content -LiteralPath $fake -Value "'FAKE-CLAUDE ' + (`$args -join ' ') + ' AT ' + (Get-Location).Path"
+    $liveFile = Join-Path $work 'live-backup.json'
+    @{ format = 'hc-claude-backup'; version = 1; created = '2026-01-02T03:04:05'; spaces = @(
+        @{ name = $liveName; folder = $liveFolder; machine = $null; tabs = @(
+            @{ name = 'one'; root = @{ type = 'row'; children = @(
+                @{ type = 'pane'; folder = $liveFolder; session = $idLive; sessionFolder = $liveFolder }
+                @{ type = 'pane'; folder = $liveSub; session = $null; sessionFolder = $null }
+            ) } }
+            @{ name = 'two'; root = @{ type = 'row'; children = @(@{ type = 'pane'; folder = $liveFolder; session = $null; sessionFolder = $null }) } }
+        ) }
+    ) } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $liveFile
+    $findLiveSpace = { @((Invoke-HcHerdrAppCommand -Arguments @('ls')).spaces | Where-Object { $_.name -eq $liveName }) }
+    $readScreen = {
+        param([string]$Terminal, [string]$Text)
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline) {
+            $screen = (hc read $Terminal --lines 30) -join "`n"
+            if ($screen.Contains($Text)) { return $true }
+            Start-Sleep -Milliseconds 300
+        }
+        return $false
+    }
+    try {
+        $imported = Import-HcClaudeBackup -Path $liveFile -ClaudeCommand "& '$fake'" -ProjectsRoot $projectsRoot
+        $liveSpace = & $findLiveSpace
+        $tabNames = @($liveSpace[0].tabs | ForEach-Object { $_.name }) -join ','
+        Assert-Check 'live: the Space comes back with its tabs and panes' ($liveSpace.Count -eq 1 -and $tabNames -eq 'one,two' -and @($liveSpace[0].tabs[0].terminals).Count -eq 2) "(tabs $tabNames)"
+        $sessionTerminal = [string]$liveSpace[0].tabs[0].terminals[0].terminal
+        $shellTerminal = [string]$liveSpace[0].tabs[0].terminals[1].terminal
+        Assert-Check 'live: the session is resumed in its folder' (& $readScreen $sessionTerminal "FAKE-CLAUDE --resume $idLive AT $liveFolder")
+        Assert-Check "live: a plain pane's shell is in its folder" (& $readScreen $shellTerminal $liveSub)
+
+        # The hook would label the resumed session's terminal; do it by hand for the stand-in.
+        hc label $sessionTerminal "claude.session=$idLive" | Out-Null
+        $again = Import-HcClaudeBackup -Path $liveFile -ClaudeCommand "& '$fake'" -ProjectsRoot $projectsRoot
+        Assert-Check 'live: a second import finds everything present and changes nothing' (
+            @($again.Plan | Where-Object { $_.Space.name -eq $liveName })[0].Action -eq 'skip' -and @((& $findLiveSpace)[0].tabs).Count -eq 2)
+    } finally {
+        $liveSpace = & $findLiveSpace
+        foreach ($space in $liveSpace) { $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'space.close', '--id', [string]$space.id, '--confirmed', 'true') }
+    }
+    Start-Sleep -Seconds 1
+    Assert-Check 'live: the test Space is closed again' ((& $findLiveSpace).Count -eq 0)
 } catch {
     $script:Failures++
     Write-Host "FAIL  unexpected error: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"
 } finally {
+    # A last sweep for test Spaces, in case a failure skipped the live test's own cleanup.
+    # herdr-app is piped so PowerShell waits for it (it's a GUI program).
+    try {
+        $listing = (herdr-app ls 2>$null | Out-String) | ConvertFrom-Json
+        foreach ($space in @($listing.spaces | Where-Object { $_.name -like 'hcb-test-*' })) {
+            herdr-app do space.close --id $space.id --confirmed true 2>&1 | Out-String | Out-Null
+        }
+    } catch {
+    }
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }
 

@@ -115,6 +115,64 @@ try {
     Assert-Check 'backup: a pane with no session is a shell in its folder' ($null -eq $plainPane.session -and $plainPane.folder -eq $folderB)
     $text = $backup | ConvertTo-Json -Depth 30
     Assert-Check 'backup: no layout ids or terminal addresses are kept' (-not ($text -match '"(sp1|tb1|p1|c1|t1|t2|box/t1)"'))
+
+    # --- 2. Settings ---------------------------------------------------------------
+    Write-Host '# Get-HcClaudeBackupSettings'
+    $configPath = Join-Path $work 'config.json'
+    $settings = Get-HcClaudeBackupSettings -ConfigPath $configPath
+    Assert-Check 'settings: a missing file gives 5, 10 and 7 with no warning' ($settings.SnapshotMinutes -eq 5 -and $settings.KeepSnapshots -eq 10 -and $settings.KeepDailySnapshots -eq 7 -and $settings.Warnings.Count -eq 0)
+    Set-Content -LiteralPath $configPath -Value '{ "mode": "ask", "snapshotMinutes": 0, "keepSnapshots": 3, "keepDailySnapshots": 0 }'
+    $settings = Get-HcClaudeBackupSettings -ConfigPath $configPath
+    Assert-Check 'settings: values in range are read back' ($settings.SnapshotMinutes -eq 0 -and $settings.KeepSnapshots -eq 3 -and $settings.KeepDailySnapshots -eq 0 -and $settings.Warnings.Count -eq 0)
+    Set-Content -LiteralPath $configPath -Value '{ "snapshotMinutes": 2.5, "keepSnapshots": 0, "keepDailySnapshots": "seven" }'
+    $settings = Get-HcClaudeBackupSettings -ConfigPath $configPath
+    Assert-Check 'settings: a fraction, out of range or text gives the default with a warning' ($settings.SnapshotMinutes -eq 5 -and $settings.KeepSnapshots -eq 10 -and $settings.KeepDailySnapshots -eq 7 -and $settings.Warnings.Count -eq 3) "(got $($settings.SnapshotMinutes), $($settings.KeepSnapshots), $($settings.KeepDailySnapshots); $($settings.Warnings.Count) warnings)"
+    Set-Content -LiteralPath $configPath -Value '{ not json'
+    $settings = Get-HcClaudeBackupSettings -ConfigPath $configPath
+    Assert-Check 'settings: bad JSON gives the defaults with a warning' ($settings.SnapshotMinutes -eq 5 -and $settings.Warnings.Count -eq 1)
+
+    # --- 3. Export and retention ---------------------------------------------------
+    Write-Host '# Export-HcClaudeBackup'
+    $backupDir = Join-Path $work 'backups'
+    Remove-Item -LiteralPath $configPath
+    $now = [datetime]'2026-03-10T12:00:00'
+    $runExport = { param([switch]$Auto, $Backup = $backup, [datetime]$At = $now) Export-HcClaudeBackup -Auto:$Auto -BackupDir $backupDir -ConfigPath $configPath -Backup $Backup -Now $At }
+    $result = & $runExport
+    Assert-Check 'export: a manual export writes manual-<time>.json' ($result.Status -eq 'written' -and (Split-Path -Leaf $result.Path) -eq 'manual-20260310-120000.json' -and (Test-Path -LiteralPath $result.Path))
+    $readBack = Get-Content -LiteralPath $result.Path -Raw | ConvertFrom-Json
+    Assert-Check 'export: the file reads back with its spaces and counts' ($readBack.format -eq 'hc-claude-backup' -and @($readBack.spaces).Count -eq 3 -and $result.Counts.Sessions -eq 3 -and $result.Counts.Panes -eq 5)
+    Assert-Check 'export: no temp file is left behind' (@(Get-ChildItem -LiteralPath $backupDir -Filter '.tmp-*').Count -eq 0)
+
+    $result = & $runExport -Auto
+    Assert-Check 'auto: the first snapshot is written' ($result.Status -eq 'written' -and (Split-Path -Leaf $result.Path) -eq 'auto-20260310-120000.json')
+    (Get-Item -LiteralPath $result.Path).LastWriteTime = $now
+    Assert-Check 'auto: a snapshot within snapshotMinutes is skipped' ((& $runExport -Auto -At $now.AddMinutes(4)).Status -eq 'recent')
+    $result = & $runExport -Auto -At $now.AddMinutes(6)
+    Assert-Check 'auto: an unchanged layout writes nothing and restarts the clock' ($result.Status -eq 'unchanged' -and @(Get-HcAutoSnapshots -BackupDir $backupDir).Count -eq 1 -and (& $runExport -Auto -At $now.AddMinutes(8)).Status -eq 'recent')
+    $changed = ($backup | ConvertTo-Json -Depth 50) | ConvertFrom-Json
+    $changed.spaces[0].name = 'alpha renamed'
+    Assert-Check 'auto: a changed layout is written' ((& $runExport -Auto -Backup $changed -At $now.AddMinutes(20)).Status -eq 'written' -and @(Get-HcAutoSnapshots -BackupDir $backupDir).Count -eq 2)
+    Set-Content -LiteralPath $configPath -Value '{ "snapshotMinutes": 0 }'
+    Assert-Check 'auto: snapshotMinutes 0 turns snapshots off' ((& $runExport -Auto -Backup $backup -At $now.AddDays(1)).Status -eq 'off')
+
+    # Retention: 30 snapshots, 3 a day over 10 days, the newest on the 10th at 20:00.
+    $pruneDir = Join-Path $work 'prune'
+    New-Item -ItemType Directory -Path $pruneDir | Out-Null
+    $makeSnapshots = {
+        Get-ChildItem -LiteralPath $pruneDir | Remove-Item -Force
+        foreach ($day in 1..10) { foreach ($hour in 8, 14, 20) { Set-Content -LiteralPath (Join-Path $pruneDir ('auto-202603{0:D2}-{1:D2}0000.json' -f $day, $hour)) -Value '{}' } }
+        Set-Content -LiteralPath (Join-Path $pruneDir 'auto-notes.json') -Value '{}'
+    }
+    & $makeSnapshots
+    Remove-HcOldSnapshots -BackupDir $pruneDir -KeepSnapshots 10 -KeepDailySnapshots 7 -Now ([datetime]'2026-03-10T21:00:00')
+    $kept = @(Get-HcAutoSnapshots -BackupDir $pruneDir | ForEach-Object { $_.File.Name })
+    # The newest 10 reach back to the 7th at 08:00. Days 4, 5 and 6 add their 20:00 snapshot.
+    $expected = @('auto-20260310-200000.json', 'auto-20260310-140000.json', 'auto-20260310-080000.json', 'auto-20260309-200000.json', 'auto-20260309-140000.json', 'auto-20260309-080000.json', 'auto-20260308-200000.json', 'auto-20260308-140000.json', 'auto-20260308-080000.json', 'auto-20260307-200000.json', 'auto-20260306-200000.json', 'auto-20260305-200000.json', 'auto-20260304-200000.json')
+    Assert-Check 'prune: newest 10 plus each of the last 7 days' (($kept -join ',') -eq ($expected -join ',')) "(kept $($kept -join ', '))"
+    Assert-Check 'prune: a file whose name has no time is never deleted' (Test-Path -LiteralPath (Join-Path $pruneDir 'auto-notes.json'))
+    & $makeSnapshots
+    Remove-HcOldSnapshots -BackupDir $pruneDir -KeepSnapshots 3 -KeepDailySnapshots 0 -Now ([datetime]'2026-03-10T21:00:00')
+    Assert-Check 'prune: keepSnapshots 3 and keepDailySnapshots 0 keep exactly 3' (@(Get-HcAutoSnapshots -BackupDir $pruneDir).Count -eq 3)
 } catch {
     $script:Failures++
     Write-Host "FAIL  unexpected error: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

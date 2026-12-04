@@ -252,3 +252,260 @@ function Get-HcBackupPanes {
     if ($Node.type -eq 'pane') { return $Node }
     foreach ($child in @($Node.children)) { Get-HcBackupPanes -Node $child }
 }
+
+<#
+.SYNOPSIS
+    Reads the automatic-snapshot settings from config.json, falling back to defaults.
+
+.DESCRIPTION
+    The settings share config.json with the resume mode, so every process reads the
+    current values; an environment variable set with setx wouldn't reach terminals
+    started by an older herdr-core. A missing file or key gives the default quietly.
+    Bad JSON, a value that isn't a whole number, or one out of range gives the default
+    and a warning, which the caller prints or logs.
+
+.PARAMETER ConfigPath
+    The config file, normally config.json beside this script.
+
+.OUTPUTS
+    A hashtable with SnapshotMinutes, KeepSnapshots, KeepDailySnapshots and Warnings (a list of strings).
+#>
+function Get-HcClaudeBackupSettings {
+    param([Parameter(Mandatory)][string]$ConfigPath)
+
+    $rules = [ordered]@{
+        snapshotMinutes    = @{ Name = 'SnapshotMinutes'; Default = 5; Min = 0; Max = 1440 }
+        keepSnapshots      = @{ Name = 'KeepSnapshots'; Default = 10; Min = 1; Max = 1000 }
+        keepDailySnapshots = @{ Name = 'KeepDailySnapshots'; Default = 7; Min = 0; Max = 365 }
+    }
+    $settings = @{ Warnings = [System.Collections.Generic.List[string]]::new() }
+    foreach ($rule in $rules.Values) { $settings[$rule.Name] = $rule.Default }
+    if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { return $settings }
+
+    try {
+        $config = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        $settings.Warnings.Add("can't read '$ConfigPath' ($($_.Exception.Message)); using the default snapshot settings.")
+        return $settings
+    }
+    foreach ($key in $rules.Keys) {
+        $rule = $rules[$key]
+        if (-not ($config -and $config.PSObject.Properties[$key])) { continue }
+        $value = $config.$key
+        # ConvertFrom-Json gives Int64 for whole numbers and Double for anything with a fraction.
+        if (($value -is [int] -or $value -is [long]) -and $value -ge $rule.Min -and $value -le $rule.Max) {
+            $settings[$rule.Name] = [int]$value
+        } else {
+            $settings.Warnings.Add("$key '$value' in '$ConfigPath' isn't a whole number from $($rule.Min) to $($rule.Max); using $($rule.Default).")
+        }
+    }
+    return $settings
+}
+
+<#
+.SYNOPSIS
+    Lists the automatic snapshots in a folder, newest first, with the time in each name.
+
+.DESCRIPTION
+    The time is read from the name (auto-yyyyMMdd-HHmmss.json) rather than the file's
+    write time, which Export-HcClaudeBackup moves forward when a snapshot is unchanged.
+    Files whose names don't parse are left out, so they're never pruned.
+#>
+function Get-HcAutoSnapshots {
+    param([Parameter(Mandatory)][string]$BackupDir)
+    if (-not (Test-Path -LiteralPath $BackupDir -PathType Container)) { return @() }
+    $snapshots = foreach ($file in Get-ChildItem -LiteralPath $BackupDir -Filter 'auto-*.json' -File) {
+        $time = [datetime]::MinValue
+        $stamp = $file.BaseName.Substring(5)
+        if ([datetime]::TryParseExact($stamp, 'yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$time)) {
+            [pscustomobject]@{ File = $file; Time = $time }
+        }
+    }
+    return @($snapshots | Sort-Object Time -Descending)
+}
+
+<#
+.SYNOPSIS
+    Deletes automatic snapshots beyond the retention settings.
+
+.DESCRIPTION
+    Keeps the newest KeepSnapshots, plus the newest snapshot of each of the last
+    KeepDailySnapshots days (today included). The daily ones mean that a run of
+    snapshots taken after a loss can't push out the last snapshot from before it.
+#>
+function Remove-HcOldSnapshots {
+    param(
+        [Parameter(Mandatory)][string]$BackupDir,
+        [Parameter(Mandatory)][int]$KeepSnapshots,
+        [Parameter(Mandatory)][int]$KeepDailySnapshots,
+        [datetime]$Now = (Get-Date)
+    )
+    $snapshots = Get-HcAutoSnapshots -BackupDir $BackupDir
+    $keep = @{}
+    foreach ($snapshot in @($snapshots | Select-Object -First $KeepSnapshots)) { $keep[$snapshot.File.FullName] = $true }
+    if ($KeepDailySnapshots -gt 0) {
+        $firstDay = $Now.Date.AddDays( - ($KeepDailySnapshots - 1))
+        $seenDays = @{}
+        # Newest first, so the first snapshot seen for a day is that day's newest.
+        foreach ($snapshot in $snapshots) {
+            $day = $snapshot.Time.Date
+            if ($day -lt $firstDay -or $seenDays.ContainsKey($day)) { continue }
+            $seenDays[$day] = $true
+            $keep[$snapshot.File.FullName] = $true
+        }
+    }
+    foreach ($snapshot in $snapshots) {
+        if (-not $keep.ContainsKey($snapshot.File.FullName)) { Remove-Item -LiteralPath $snapshot.File.FullName -Force }
+    }
+}
+
+<#
+.SYNOPSIS
+    Returns a backup's content as JSON without its creation time, for comparing two backups.
+#>
+function Get-HcBackupFingerprint {
+    param([Parameter(Mandatory)]$Backup)
+    # A round trip through JSON gives an in-memory backup and one read from a file the same shape.
+    $copy = ($Backup | ConvertTo-Json -Depth 50) | ConvertFrom-Json
+    $copy.created = ''
+    return $copy | ConvertTo-Json -Depth 50 -Compress
+}
+
+<#
+.SYNOPSIS
+    Counts the Spaces, panes and sessions in a backup, for the export's report.
+#>
+function Get-HcBackupCounts {
+    param([Parameter(Mandatory)]$Backup)
+    $panes = @(foreach ($space in @($Backup.spaces)) { foreach ($tab in @($space.tabs)) { Get-HcBackupPanes -Node $tab.root } })
+    return @{ Spaces = @($Backup.spaces).Count; Panes = $panes.Count; Sessions = @($panes | Where-Object { $_.session }).Count }
+}
+
+<#
+.SYNOPSIS
+    Writes a backup of the current layout and sessions, manually or as an automatic snapshot.
+
+.DESCRIPTION
+    A manual export is written to -Path, or to manual-<time>.json in the backups
+    folder, and is never pruned. An automatic one (-Auto) is written as
+    auto-<time>.json, and only when all of these hold:
+      - snapshotMinutes isn't 0;
+      - the newest automatic snapshot is at least snapshotMinutes old;
+      - the layout or sessions changed since it. When nothing changed, its write time
+        is moved forward instead, so the hook doesn't start another export at once.
+    Older automatic snapshots are then pruned. Files are written to a temp name and
+    renamed, so a backup is never left half-written.
+
+.PARAMETER Path
+    Where to write a manual export.
+.PARAMETER Auto
+    Write an automatic snapshot.
+.PARAMETER BackupDir
+    The backups folder. Tests pass a temp folder.
+.PARAMETER ConfigPath
+    The settings file. Tests pass a temp file.
+.PARAMETER Backup
+    A backup to write instead of reading the live layout. Tests pass a synthetic one.
+.PARAMETER Now
+    The current time. Tests pass a fixed value.
+
+.OUTPUTS
+    A hashtable with Status ('written' | 'off' | 'recent' | 'unchanged'), Path, Counts and Warnings.
+#>
+function Export-HcClaudeBackup {
+    param(
+        [string]$Path,
+        [switch]$Auto,
+        [string]$BackupDir = $script:BackupDir,
+        [string]$ConfigPath = (Join-Path $PSScriptRoot 'config.json'),
+        $Backup,
+        [datetime]$Now = (Get-Date)
+    )
+
+    $settings = Get-HcClaudeBackupSettings -ConfigPath $ConfigPath
+    $result = @{ Status = 'written'; Path = $null; Counts = $null; Warnings = $settings.Warnings }
+    $newest = $null
+    if ($Auto) {
+        if ($settings.SnapshotMinutes -eq 0) { $result.Status = 'off'; return $result }
+        $newest = Get-HcAutoSnapshots -BackupDir $BackupDir | Select-Object -First 1
+        if ($newest -and ($Now - $newest.File.LastWriteTime).TotalMinutes -lt $settings.SnapshotMinutes) {
+            $result.Status = 'recent'
+            return $result
+        }
+    }
+
+    if (-not $Backup) {
+        $layout = Get-HcLayoutDocument
+        $configDir = if ([string]::IsNullOrEmpty($env:CLAUDE_CONFIG_DIR)) { Join-Path $HOME '.claude' } else { $env:CLAUDE_CONFIG_DIR }
+        $Backup = ConvertTo-HcClaudeBackup -Layout $layout -Terminals (Get-HcTerminalRecords -Layout $layout) -ProjectsRoot (Join-Path $configDir 'projects') -Created $Now
+    }
+    $result.Counts = Get-HcBackupCounts -Backup $Backup
+
+    if ($Auto -and $newest) {
+        $previous = Get-Content -LiteralPath $newest.File.FullName -Raw | ConvertFrom-Json
+        if ((Get-HcBackupFingerprint -Backup $previous) -eq (Get-HcBackupFingerprint -Backup $Backup)) {
+            $newest.File.LastWriteTime = $Now
+            $result.Status = 'unchanged'
+            $result.Path = $newest.File.FullName
+            return $result
+        }
+    }
+
+    $stamp = $Now.ToString('yyyyMMdd-HHmmss')
+    if ($Auto) {
+        $Path = Join-Path $BackupDir "auto-$stamp.json"
+    } elseif (-not $Path) {
+        $Path = Join-Path $BackupDir "manual-$stamp.json"
+    }
+    $folder = Split-Path -Parent ([IO.Path]::GetFullPath($Path))
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    $temp = Join-Path $folder ('.tmp-' + [guid]::NewGuid() + '.json')
+    [IO.File]::WriteAllText($temp, ($Backup | ConvertTo-Json -Depth 50) + [Environment]::NewLine, $script:Utf8NoBom)
+    Move-Item -LiteralPath $temp -Destination $Path -Force
+    $result.Path = (Resolve-Path -LiteralPath $Path).Path
+
+    if ($Auto) {
+        Remove-HcOldSnapshots -BackupDir $BackupDir -KeepSnapshots $settings.KeepSnapshots -KeepDailySnapshots $settings.KeepDailySnapshots -Now $Now
+    }
+    return $result
+}
+
+<#
+.SYNOPSIS
+    Appends a line to hook.log beside this script, for automatic snapshots, which run with no one watching.
+#>
+function Write-HcBackupLog {
+    param([Parameter(Mandatory)][string]$Message)
+    try {
+        $line = '{0} [backup] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+        Add-Content -LiteralPath (Join-Path $PSScriptRoot 'hook.log') -Value $line
+    } catch {
+    }
+}
+
+<#
+.SYNOPSIS
+    Runs -Export from the command line, printing the result, or logging it for -Auto.
+#>
+function Invoke-HcClaudeBackupExport {
+    param([string]$Path, [switch]$Auto)
+    try {
+        $result = Export-HcClaudeBackup -Path $Path -Auto:$Auto
+    } catch {
+        if ($Auto) { Write-HcBackupLog "snapshot failed: $($_.Exception.Message)"; return }
+        Write-Host "hc-claude-backup: export failed: $($_.Exception.Message)"
+        exit 1
+    }
+    if ($Auto) {
+        foreach ($warning in $result.Warnings) { Write-HcBackupLog $warning }
+        if ($result.Status -eq 'written') { Write-HcBackupLog "snapshot written: $(Split-Path -Leaf $result.Path)" }
+        return
+    }
+    foreach ($warning in $result.Warnings) { Write-Host "hc-claude-backup: $warning" }
+    $counts = $result.Counts
+    Write-Host "Backed up $($counts.Spaces) Spaces, $($counts.Panes) panes and $($counts.Sessions) Claude sessions to $($result.Path)"
+}
+
+if ($Export) {
+    Invoke-HcClaudeBackupExport -Path $Path -Auto:$Auto
+}

@@ -120,7 +120,7 @@ It blanks `HC_TERMINAL_ID` in its own process, then dot-sources `hc-claude-resum
   - `session` is `claude.session`. For a local session, `sessionFolder` comes from the transcript, falling back to `claude.cwd`. A remote session uses `claude.cwd`.
   - A terminal that no longer exists keeps the Space's folder and no session.
   - Layout ids and terminal addresses aren't kept, because they mean nothing after a restore.
-- [ ] **TASK-2:** Add `Get-HcClaudeBackupSettings` and `Export-HcClaudeBackup [-Path <file>] [-Auto]`.
+- [x] **TASK-2:** Add `Get-HcClaudeBackupSettings` and `Export-HcClaudeBackup [-Path <file>] [-Auto]`.
   - **`Get-HcClaudeBackupSettings -ConfigPath <file>`** returns `SnapshotMinutes`, `KeepSnapshots` and `KeepDailySnapshots`, plus a `Warnings` list.
     - The config path is `config.json` beside the script.
     - The ranges are: `snapshotMinutes` 0 to 1440, `keepSnapshots` 1 to 1000, `keepDailySnapshots` 0 to 365.

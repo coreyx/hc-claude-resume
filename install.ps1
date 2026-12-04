@@ -1,18 +1,21 @@
 <#
 .SYNOPSIS
-    Installs hc-claude-resume: the Claude Code hook and the PowerShell profile step.
+    Installs hc-claude-resume: the Claude Code hook, the PowerShell profile step and the backup script.
 
 .DESCRIPTION
-    - Copies hc-claude-session.ps1 and hc-claude-resume.ps1 to the install folder.
+    - Copies hc-claude-session.ps1, hc-claude-resume.ps1 and hc-claude-backup.ps1 to
+      the install folder.
     - Backs up Claude Code's settings.json, then adds a SessionStart and a SessionEnd
       hook that run the installed hc-claude-session.ps1.
     - Adds a marked block to the PowerShell profile that dot-sources the installed
       hc-claude-resume.ps1 when it exists.
-    - Writes the resume mode to config.json in the install folder.
+    - Writes the settings to config.json in the install folder: the resume mode and
+      the backup snapshot settings.
 
     Safe to run again: it replaces its own hook entries and profile block instead
-    of adding second copies, so re-running also updates an older install. A rerun
-    without -Mode keeps the mode already set.
+    of adding second copies, so re-running also updates an older install. config.json
+    is updated, not overwritten: only the settings whose flags are given change, so a
+    rerun without flags keeps every setting as it is.
 
 .PARAMETER SettingsPath
     Claude Code's user settings file. Defaults to ~/.claude/settings.json.
@@ -27,13 +30,23 @@
       ask - asks [Y/n] in the pane before resuming. The default.
       all - resumes straight away.
     When omitted, a fresh install gets 'ask' and a rerun keeps the current mode.
+.PARAMETER SnapshotMinutes
+    How often the hook takes an automatic backup snapshot, at most: 0 to 1440 minutes,
+    0 turns automatic snapshots off. Default 5.
+.PARAMETER KeepSnapshots
+    How many of the newest automatic snapshots are kept: 1 to 1000. Default 10.
+.PARAMETER KeepDailySnapshots
+    For how many days the last snapshot of each day is also kept: 0 to 365. Default 7.
 .PARAMETER Uninstall
-    Removes the hooks, the profile block and the installed scripts, with the mode file, instead.
+    Removes the hooks, the profile block and the installed scripts, with config.json,
+    instead. Backups in ~/.hc-claude-resume/ are left where they are.
 
 .EXAMPLE
     pwsh -NoProfile -File install.ps1
 .EXAMPLE
     pwsh -NoProfile -File install.ps1 -Mode all
+.EXAMPLE
+    pwsh -NoProfile -File install.ps1 -SnapshotMinutes 15 -KeepDailySnapshots 30
 .EXAMPLE
     pwsh -NoProfile -File install.ps1 -Uninstall
 #>
@@ -43,11 +56,19 @@ param(
     [string]$ProfilePath = $PROFILE.CurrentUserAllHosts,
     [string]$InstallDir = (Join-Path $HOME '.claude/hooks/hc-claude-resume'),
     [ValidateSet('off', 'ask', 'all')][string]$Mode,
+    [ValidateRange(0, 1440)][int]$SnapshotMinutes,
+    [ValidateRange(1, 1000)][int]$KeepSnapshots,
+    [ValidateRange(0, 365)][int]$KeepDailySnapshots,
     [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
-if ($Uninstall -and $Mode) { throw '-Mode and -Uninstall cannot be used together.' }
+$script:SettingFlags = @('Mode', 'SnapshotMinutes', 'KeepSnapshots', 'KeepDailySnapshots')
+# Kept here because $PSBoundParameters inside a function holds only that function's parameters.
+$script:GivenFlags = @($script:SettingFlags | Where-Object { $PSBoundParameters.ContainsKey($_) })
+if ($Uninstall -and $script:GivenFlags.Count -gt 0) {
+    throw 'Settings flags and -Uninstall cannot be used together.'
+}
 
 # Identifies this tool's hook commands in settings.json. The hook script's file name
 # is used rather than the folder, so entries are found whatever -InstallDir was.
@@ -56,6 +77,11 @@ $script:ProfileBegin = '# >>> hc-claude-resume >>>'
 $script:ProfileEnd = '# <<< hc-claude-resume <<<'
 $script:HookEvents = @('SessionStart', 'SessionEnd')
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$script:Scripts = @('hc-claude-session.ps1', 'hc-claude-resume.ps1', 'hc-claude-backup.ps1')
+# config.json's keys, with their defaults and allowed ranges. The resume and backup
+# scripts apply the same defaults and ranges when they read the file.
+$script:ConfigDefaults = [ordered]@{ mode = 'ask'; snapshotMinutes = 5; keepSnapshots = 10; keepDailySnapshots = 7 }
+$script:ConfigRanges = @{ snapshotMinutes = @(0, 1440); keepSnapshots = @(1, 1000); keepDailySnapshots = @(0, 365) }
 
 <#
 .SYNOPSIS
@@ -202,41 +228,76 @@ function Install-ProfileBlock {
 
 <#
 .SYNOPSIS
-    Writes the resume mode to config.json in the install folder, or keeps the one already there.
+    Updates config.json in the install folder with the settings whose flags were given, keeping every other key.
 .DESCRIPTION
-    The resume step reads this file in every recovered shell. A rerun of the
-    installer must never change a mode the user chose, so the file is only written
-    when -Mode is given or when it doesn't exist yet.
+    The resume step and the backup script read this file every time they run, so a
+    change reaches every pane at once. A rerun of the installer must never undo a
+    setting the user chose, so the file is written only when a flag is given or the
+    file doesn't exist yet; a fresh file gets every default. A file that isn't a JSON
+    object is copied to config.json.bak-<time> and replaced with the defaults plus
+    the flags given.
+.PARAMETER Changes
+    The settings to set, by config key.
 .OUTPUTS
-    The mode in effect, as written in the file.
+    A hashtable: Config (the settings as written in the file), How ('set' when the
+    file was written, 'kept' when not) and Replaced (the backup's path, if one was made).
 #>
-function Set-HcResumeMode {
+function Update-HcConfig {
     param(
         [Parameter(Mandatory)][string]$ConfigPath,
-        [string]$Mode
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Changes
     )
-    if ($Mode) {
-        $json = [ordered]@{ mode = $Mode.ToLowerInvariant() } | ConvertTo-Json
-        [IO.File]::WriteAllText($ConfigPath, $json + [Environment]::NewLine, $script:Utf8NoBom)
-        return $Mode.ToLowerInvariant()
+    $result = @{ Config = $null; How = 'kept'; Replaced = $null }
+    $config = $null
+    if (Test-Path -LiteralPath $ConfigPath) {
+        try {
+            $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+        } catch {
+            $config = $null
+        }
+        if ($config -isnot [System.Collections.IDictionary]) {
+            $result.Replaced = '{0}.bak-{1}' -f $ConfigPath, (Get-Date -Format 'yyyyMMddHHmmss')
+            Copy-Item -LiteralPath $ConfigPath -Destination $result.Replaced
+            $config = $null
+        }
     }
-    if (-not (Test-Path -LiteralPath $ConfigPath)) {
-        return Set-HcResumeMode -ConfigPath $ConfigPath -Mode 'ask'
+    if ($null -eq $config) {
+        $config = [ordered]@{}
+        foreach ($key in $script:ConfigDefaults.Keys) { $config[$key] = $script:ConfigDefaults[$key] }
+        $result.How = 'set'
     }
-    try {
-        return [string](Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json).mode
-    } catch {
-        return ''
+    foreach ($key in $Changes.Keys) {
+        $config[$key] = $Changes[$key]
+        $result.How = 'set'
     }
+    if ($result.How -eq 'set') {
+        [IO.File]::WriteAllText($ConfigPath, ($config | ConvertTo-Json -Depth 20) + [Environment]::NewLine, $script:Utf8NoBom)
+    }
+    $result.Config = $config
+    return $result
 }
 
 <#
 .SYNOPSIS
-    Performs the install: copies the scripts, registers the hooks, adds the profile block and sets the mode.
+    Describes one snapshot setting as the backup script will use it: the value in the file, or the default and why.
+#>
+function Format-HcSnapshotSetting {
+    param([Parameter(Mandatory)][System.Collections.IDictionary]$Config, [Parameter(Mandatory)][string]$Key)
+    $default = $script:ConfigDefaults[$Key]
+    if (-not $Config.Contains($Key)) { return "$default" }
+    $value = $Config[$Key]
+    $range = $script:ConfigRanges[$Key]
+    if (($value -is [int] -or $value -is [long]) -and $value -ge $range[0] -and $value -le $range[1]) { return "$value" }
+    return "$default (the file's '$value' isn't a whole number from $($range[0]) to $($range[1]))"
+}
+
+<#
+.SYNOPSIS
+    Performs the install: copies the scripts, registers the hooks, adds the profile block and updates the settings.
 #>
 function Install-HcClaudeResume {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    foreach ($name in @('hc-claude-session.ps1', 'hc-claude-resume.ps1')) {
+    foreach ($name in $script:Scripts) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $InstallDir $name) -Force
     }
     Write-Host "Copied scripts to $InstallDir"
@@ -253,18 +314,31 @@ function Install-HcClaudeResume {
     Write-Host "Added the resume step to $ProfilePath"
 
     $configPath = Join-Path $InstallDir 'config.json'
-    $how = if ($Mode -or -not (Test-Path -LiteralPath $configPath)) { 'set' } else { 'kept' }
-    $inEffect = Set-HcResumeMode -ConfigPath $configPath -Mode $Mode
-    if ($inEffect -in 'off', 'ask', 'all') {
-        Write-Host "Resume mode: $inEffect ($how in $configPath; change it with -Mode off|ask|all)"
+    $changes = [ordered]@{}
+    if ($Mode) { $changes.mode = $Mode.ToLowerInvariant() }
+    if ($script:GivenFlags -contains 'SnapshotMinutes') { $changes.snapshotMinutes = $SnapshotMinutes }
+    if ($script:GivenFlags -contains 'KeepSnapshots') { $changes.keepSnapshots = $KeepSnapshots }
+    if ($script:GivenFlags -contains 'KeepDailySnapshots') { $changes.keepDailySnapshots = $KeepDailySnapshots }
+    $update = Update-HcConfig -ConfigPath $configPath -Changes $changes
+    if ($update.Replaced) {
+        Write-Host "$configPath couldn't be read, so it was saved as $($update.Replaced) and replaced with the defaults"
+    }
+    $config = $update.Config
+    $mode = if ($config.Contains('mode')) { [string]$config['mode'] } else { '' }
+    if ($mode -in 'off', 'ask', 'all') {
+        Write-Host "Resume mode: $mode ($($update.How) in $configPath; change it with -Mode off|ask|all)"
     } else {
         Write-Host "Resume mode: $configPath doesn't name off, ask or all, so recovered panes will ask. Fix it with -Mode off|ask|all"
     }
+    $minutes = Format-HcSnapshotSetting -Config $config -Key 'snapshotMinutes'
+    $every = if ($minutes -eq '0') { 'off' } else { "at most every $minutes minute(s)" }
+    Write-Host "Automatic snapshots: $every; keep the newest $(Format-HcSnapshotSetting -Config $config -Key 'keepSnapshots') and the last of each day for $(Format-HcSnapshotSetting -Config $config -Key 'keepDailySnapshots') day(s). Change them with -SnapshotMinutes, -KeepSnapshots and -KeepDailySnapshots"
+    Write-Host "Backups are kept in $(Join-Path $HOME '.hc-claude-resume/backups')"
 }
 
 <#
 .SYNOPSIS
-    Reverses the install: removes the hooks, the profile block and the installed scripts.
+    Reverses the install: removes the hooks, the profile block and the installed scripts, and leaves the backups.
 .DESCRIPTION
     Everything else in settings.json and the profile is left as it is. A profile
     left empty is deleted, since the installer created it. The install folder is
@@ -295,6 +369,12 @@ function Uninstall-HcClaudeResume {
     if (Test-Path -LiteralPath (Join-Path $InstallDir 'hc-claude-session.ps1')) {
         Remove-Item -LiteralPath $InstallDir -Recurse -Force
         Write-Host "Removed $InstallDir"
+    }
+
+    # Backups are the user's data, not part of the install, so they stay.
+    $backups = Join-Path $HOME '.hc-claude-resume/backups'
+    if (Test-Path -LiteralPath $backups) {
+        Write-Host "Left your backups in $backups; delete that folder if you don't need them"
     }
 }
 

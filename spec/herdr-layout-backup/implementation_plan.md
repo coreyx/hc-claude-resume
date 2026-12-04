@@ -175,7 +175,7 @@ It blanks `HC_TERMINAL_ID` in its own process, then dot-sources `hc-claude-resum
 ### Installer
 
 #### [MODIFY] `install.ps1`
-- [ ] **TASK-6:** Copy `hc-claude-backup.ps1` and add the snapshot settings.
+- [x] **TASK-6:** Copy `hc-claude-backup.ps1` and add the snapshot settings.
   - Copy `hc-claude-backup.ps1` with the other two scripts.
   - Add `-SnapshotMinutes`, `-KeepSnapshots` and `-KeepDailySnapshots`, with `ValidateRange` matching TASK-2's ranges.
   - **`config.json` changes from overwrite to update.** The installer reads the existing file, sets only the keys whose flags are given, and writes the result back. A fresh install writes `mode: "ask"` and the three defaults. A rerun without flags changes nothing. A file it can't parse is backed up to `config.json.bak-<time>` and replaced with the defaults plus the flags given, with a message saying so.

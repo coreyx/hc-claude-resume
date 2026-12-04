@@ -389,6 +389,60 @@ try {
             Start-Sleep -Milliseconds 250
         }
     }
+
+    # --- 8. Installer --------------------------------------------------------------
+    Write-Host '# install.ps1 settings'
+    # Temp settings, profile, install folder and home, so nothing real is touched.
+    $fakeHome = Join-Path $work 'home'
+    $installDir = Join-Path $fakeHome 'installed'
+    $userBackups = Join-Path $fakeHome '.hc-claude-resume/backups'
+    New-Item -ItemType Directory -Force -Path $userBackups | Out-Null
+    Set-Content -LiteralPath (Join-Path $userBackups 'manual-20260101-000000.json') -Value '{}'
+    $installArgs = @('-NoProfile', '-File', (Join-Path $repo 'install.ps1'), '-SettingsPath', (Join-Path $fakeHome 'settings.json'),
+        '-ProfilePath', (Join-Path $fakeHome 'profile.ps1'), '-InstallDir', $installDir)
+    $configFile = Join-Path $installDir 'config.json'
+    $install = {
+        param([string[]]$Extra)
+        $previous = $env:USERPROFILE
+        $env:USERPROFILE = $fakeHome
+        try { $text = (pwsh @installArgs @Extra 2>&1 | Out-String) } finally { $env:USERPROFILE = $previous }
+        $text
+    }
+    $readConfig = { Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json -AsHashtable }
+    $configText = { (& $readConfig).GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)=$($_.Value)" } | Join-String -Separator ',' }
+
+    $output = & $install @()
+    Assert-Check 'installer: the backup script is copied' (Test-Path -LiteralPath (Join-Path $installDir 'hc-claude-backup.ps1'))
+    Assert-Check 'installer: a fresh install writes ask and the three defaults' ((& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=10,mode=ask,snapshotMinutes=5') "(got $(& $configText))"
+    Assert-Check 'installer: it reports the snapshot settings and where backups go' ($output -match 'every 5 minute' -and $output -match 'newest 10' -and $output -match 'for 7 day' -and $output.Contains($userBackups))
+
+    $null = & $install @('-SnapshotMinutes', '15')
+    Assert-Check 'installer: -SnapshotMinutes 15 changes only that key' ((& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=10,mode=ask,snapshotMinutes=15') "(got $(& $configText))"
+    $null = & $install @('-Mode', 'all')
+    Assert-Check 'installer: -Mode all keeps the snapshot settings' ((& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=10,mode=all,snapshotMinutes=15') "(got $(& $configText))"
+
+    # A rerun without flags writes nothing: an extra key and the file's time survive.
+    $config = & $readConfig
+    $config.note = 'mine'
+    Set-Content -LiteralPath $configFile -Value ($config | ConvertTo-Json)
+    (Get-Item -LiteralPath $configFile).LastWriteTime = (Get-Date).AddHours(-1)
+    $before = (Get-Item -LiteralPath $configFile).LastWriteTime
+    $null = & $install @()
+    Assert-Check 'installer: a rerun without flags changes nothing' ((Get-Item -LiteralPath $configFile).LastWriteTime -eq $before -and (& $readConfig).note -eq 'mine')
+
+    $output = & $install @('-KeepSnapshots', '0')
+    Assert-Check 'installer: an out-of-range flag is refused' ($output -match 'KeepSnapshots' -and (& $readConfig).keepSnapshots -eq 10)
+
+    Set-Content -LiteralPath $configFile -Value '{ not json'
+    $output = & $install @('-KeepSnapshots', '3')
+    $saved = @(Get-ChildItem -LiteralPath $installDir -Filter 'config.json.bak-*')
+    Assert-Check 'installer: an unparsable file is backed up and replaced with the defaults plus the flags' (
+        $saved.Count -eq 1 -and (Get-Content -LiteralPath $saved[0].FullName -Raw).Trim() -eq '{ not json' -and
+        (& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=3,mode=ask,snapshotMinutes=5' -and $output -match "couldn't be read") "(got $(& $configText))"
+
+    $output = & $install @('-Uninstall')
+    Assert-Check 'installer: uninstall removes the install folder and leaves the backups' (
+        -not (Test-Path -LiteralPath $installDir) -and (Test-Path -LiteralPath (Join-Path $userBackups 'manual-20260101-000000.json')) -and $output.Contains($userBackups))
 } catch {
     $script:Failures++
     Write-Host "FAIL  unexpected error: $($_.Exception.Message) at $($_.InvocationInfo.PositionMessage)"

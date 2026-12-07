@@ -90,10 +90,38 @@ Also checked against the real layout, read-only:
 
 1. **Reinstall.** Run `pwsh -NoProfile -File install.ps1`. It should keep your resume mode, say the snapshot settings are every 5 minutes, keep 10 and 7 days, and print the backups folder. `~/.claude/hooks/hc-claude-resume/` should now hold `hc-claude-backup.ps1`.
 2. **Manual export.** Run `pwsh -NoProfile -File ~/.claude/hooks/hc-claude-resume/hc-claude-backup.ps1 -Export`. It should print the number of Spaces, panes and Claude sessions, and a `manual-*.json` path. Open the file and check that a few Spaces have the right tabs and sessions.
-3. **Automatic snapshot.** Start or resume a Claude session in any pane. Within a few seconds, an `auto-*.json` file should appear in `~/.hc-claude-resume/backups/`, and `hook.log` should have a `snapshot started` line and a `[backup] snapshot written` line.
-4. **Preview.** Run the import with `-WhatIf` against that file. Every Space should say `nothing to do`, with all its sessions running.
-5. **Fill in one session.** In a tab with more than one pane, close a pane whose Claude session you don't mind restarting. Run the import without `-WhatIf`. That session should come back in a new pane on the right of the same tab, and nothing else should change.
-6. **During the stop/start test** (resume-modes walkthrough step 3, still to do), while recovered panes wait at the `ask` prompt, run the import with `-WhatIf`. Those sessions should count as running, not missing.
+3. **Automatic snapshot.** Start or resume a Claude session in any pane. Within a few seconds, an `auto-*.json` file should appear in `~/.hc-claude-resume/backups/`.
+
+   The hook's log is `~/.claude/hooks/hc-claude-resume/hook.log`. Show its last lines with:
+
+   ```powershell
+   Get-Content ~/.claude/hooks/hc-claude-resume/hook.log -Tail 10
+   ```
+
+   They should include a `snapshot started` line, and then a `[backup] snapshot written: auto-<date>-<time>.json` line.
+4. **Preview.** Preview an import of the newest automatic snapshot:
+
+   ```powershell
+   $latest = Get-ChildItem ~/.hc-claude-resume/backups/auto-*.json | Sort-Object LastWriteTime | Select-Object -Last 1
+   pwsh -NoProfile -File ~/.claude/hooks/hc-claude-resume/hc-claude-backup.ps1 -Import $latest.FullName -WhatIf
+   ```
+
+   It prints one line per Space, then `Nothing was changed (-WhatIf).` Every Space should end in `nothing to do`, with all its sessions running, for example `Space 'docs' in <folder>: open, 2 of 2 sessions running; nothing to do`. To preview another backup, such as the manual one from step 2, pass its path to `-Import` instead of `$latest.FullName`.
+5. **Fill in one session.** First take a backup that still holds the session, to a file of its own:
+
+   ```powershell
+   pwsh -NoProfile -File ~/.claude/hooks/hc-claude-resume/hc-claude-backup.ps1 -Export -Path ~/.hc-claude-resume/backups/before-close.json
+   ```
+
+   Then, in a tab with more than one pane, close a pane whose Claude session you don't mind restarting. Use the backup you just made, not a newer snapshot: a snapshot taken after closing the pane no longer has its session. Preview the import, then run it:
+
+   ```powershell
+   pwsh -NoProfile -File ~/.claude/hooks/hc-claude-resume/hc-claude-backup.ps1 -Import ~/.hc-claude-resume/backups/before-close.json -WhatIf
+   pwsh -NoProfile -File ~/.claude/hooks/hc-claude-resume/hc-claude-backup.ps1 -Import ~/.hc-claude-resume/backups/before-close.json
+   ```
+
+   The preview should show only that Space as `add 0 tab(s), resume 1 session(s) in open tabs`. After the import, the session should come back in a new pane on the right of the same tab, and nothing else should change. Delete `before-close.json` afterwards if you don't want to keep it; files not named `auto-*` are never pruned.
+6. **During the stop/start test** (resume-modes walkthrough step 3, still to do), while recovered panes wait at the `ask` prompt, run the preview command from step 4. Those sessions should count as running, not missing.
 
 ## Follow-ups
 - **Remote machines** (its own spec): a bash version of the hook installed on remote machines (`install.ps1 -Machine`), so remote sessions get labeled, backed up and resumed automatically. Until then, a remote session is only in a backup if something labeled it.

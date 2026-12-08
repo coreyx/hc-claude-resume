@@ -19,14 +19,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Automatic snapshots. The hook starts a backup in the background as sessions start, at most every 5 minutes. It skips a layout that hasn't changed, and keeps the newest 10 snapshots plus the last of each day for 7 days.
 - `install.ps1 -SnapshotMinutes`, `-KeepSnapshots` and `-KeepDailySnapshots` set how often snapshots are taken and how many are kept. `0` minutes turns them off.
 - A regression script for backups, `scratch/test_hc_claude_backup.ps1`.
+- A pane whose recorded Claude session has no transcript (Claude was open but nothing was typed, or Claude deleted the transcript) now gets a new Claude session in its folder. After a herdr-core restart it asks `Start a new Claude session in <folder>? … [Y/n]` in `ask` mode and starts straight away in `all` mode. An import starts one too.
+- Backups keep pane names (set with Rename in a pane's right-click menu) and each pane's terminal address. An import gives restored panes their names back, and names matched panes that have none.
+- An import into an open Space moves restored tabs back to their place among its tabs.
+- More automatic snapshots: whenever a pane's shell starts (a new tab, a split or a recovered pane) and whenever you end a Claude session with `/exit`, Ctrl+D or by logging out. A session ended by stopping herdr-core doesn't start one. A lock file lets only one snapshot start at a time. The snapshot code is in a new script, `hc-claude-snapshot.ps1`, which the installer copies.
 
 ### Changed
 - `install.ps1` now updates `config.json` instead of overwriting it, so a flag changes only its own setting and a rerun without flags changes nothing. A `config.json` it can't read is saved as `config.json.bak-<timestamp>` and replaced.
 - `install.ps1 -Uninstall` leaves your backups in `~/.hc-claude-resume/` and says where they are.
 - Recovered panes now ask before resuming, by default. Run `install.ps1 -Mode all` to resume without asking.
 - The resume notice names the mode and no longer mentions `HC_CLAUDE_RESUME=0`, which still forces `off`.
+- An import into an open tab now matches its panes one by one: by running session, then terminal, name, folder and order. Lost shells and blank Claude panes come back, and panes still open are never added twice. Each restored pane goes beside its old neighbor, split the same way, rather than at the right of the tab.
 
 ### Fixed
+- An import no longer adds an empty shell pane to an open tab for a session that can't be resumed.
 - A session moved with `/cd` is resumed instead of dropped. The resume step finds the transcript by session id, in whichever project folder holds it, and resumes in the session's folder as the transcript records it.
 - A session whose Claude ran commands in a subfolder resumes in the session's folder, not the subfolder.
 - The hook no longer records the transcript path (`claude.transcript`), which could go stale after `/cd` or name a file that never existed. It blanks the label instead.

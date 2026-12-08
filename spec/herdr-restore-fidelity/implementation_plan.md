@@ -88,7 +88,7 @@ None at this time.
 ### Fresh Claude for a pane with nothing to resume
 
 #### [MODIFY] `hc-claude-resume.ps1`
-- [ ] **TASK-5:** In `Get-HcClaudeResumeDecision`, when no transcript is found, return a decision with `Fresh = $true` instead of `clear`.
+- [x] **TASK-5:** In `Get-HcClaudeResumeDecision`, when no transcript is found, return a decision with `Fresh = $true` instead of `clear`.
   - Use the `resume` action in `all` mode and `ask` in `ask` mode, with `Cwd` = `claude.cwd`.
   - If `claude.cwd` is empty or doesn't exist, still `clear`, with the reason.
   - Add `Fresh = $false` to every other decision.

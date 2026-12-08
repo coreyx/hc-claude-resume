@@ -242,13 +242,18 @@ function Get-HcClaudeSessionFolder {
     skip   - resume is switched off (HC_CLAUDE_RESUME=0 or mode 'off'); this shell
              was started by Claude (CLAUDECODE); this is not the terminal's root
              shell (a nested pwsh); or no session is recorded.
-    clear  - the recorded session can never be resumed: a malformed id, no
-             transcript for it in any project folder, or no session folder in the
-             transcript and no claude.cwd folder either.
+    clear  - the recorded session can never be resumed and there is nowhere to
+             start a new one: a malformed id; no transcript and no claude.cwd
+             folder; or no session folder in the transcript and no claude.cwd
+             folder either.
     resume - mode 'all': the session resumes in its own folder as of its latest
              entry (see Get-HcClaudeSessionFolder), or in claude.cwd when the
              transcript yields none.
-    ask    - mode 'ask': the same session and folder as 'resume', but the user is
+             With Fresh set, the session has no transcript: Claude writes one only
+             once something is typed, so a pane where Claude sat unused has none,
+             and Claude deletes old ones. Its pane still ran Claude, so a new
+             session starts in claude.cwd instead.
+    ask    - mode 'ask': the same as 'resume', Fresh included, but the user is
              asked first. Because clear and skip are decided first, the prompt never
              offers a session that can't be resumed.
 
@@ -264,7 +269,8 @@ function Get-HcClaudeSessionFolder {
     Claude Code's projects folder, where transcripts are looked up.
 
 .OUTPUTS
-    A hashtable with Action ('resume' | 'ask' | 'skip' | 'clear'), Reason, SessionId, Cwd and Transcript.
+    A hashtable with Action ('resume' | 'ask' | 'skip' | 'clear'), Reason, SessionId, Cwd,
+    Transcript and Fresh ($true when a new session is to start instead of a resume).
 #>
 function Get-HcClaudeResumeDecision {
     param(
@@ -278,8 +284,8 @@ function Get-HcClaudeResumeDecision {
     # A session that can be resumed is offered in 'ask' mode, and resumed outright in 'all'.
     $resumeAction = if ($Mode -eq 'ask') { 'ask' } else { 'resume' }
     $decide = {
-        param($Action, $Reason, $SessionId = $null, $Cwd = $null, $Transcript = $null)
-        @{ Action = $Action; Reason = $Reason; SessionId = $SessionId; Cwd = $Cwd; Transcript = $Transcript }
+        param($Action, $Reason, $SessionId = $null, $Cwd = $null, $Transcript = $null, $Fresh = $false)
+        @{ Action = $Action; Reason = $Reason; SessionId = $SessionId; Cwd = $Cwd; Transcript = $Transcript; Fresh = [bool]$Fresh }
     }
 
     if ([string]$Environment['HC_CLAUDE_RESUME'] -eq '0') {
@@ -309,7 +315,10 @@ function Get-HcClaudeResumeDecision {
 
     $transcript = Find-HcClaudeTranscript -SessionId $sessionId -ProjectsRoot $ProjectsRoot
     if (-not $transcript) {
-        return & $decide 'clear' "no transcript for this session under '$ProjectsRoot'" $sessionId $labelCwd
+        if (-not [string]::IsNullOrEmpty($labelCwd) -and (Test-Path -LiteralPath $labelCwd -PathType Container)) {
+            return & $decide $resumeAction 'no conversation to resume; starting a new session' $sessionId $labelCwd $null $true
+        }
+        return & $decide 'clear' "no transcript for this session under '$ProjectsRoot', and claude.cwd '$labelCwd' doesn't exist" $sessionId $labelCwd
     }
 
     $sessionFolder = Get-HcClaudeSessionFolder -Path $transcript

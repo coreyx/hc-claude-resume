@@ -191,7 +191,8 @@ try {
         @{ Name = 'CLAUDECODE skips'; Terminal = (& $record $good); Env = @{ CLAUDECODE = '1' }; Expect = 'skip' }
         @{ Name = 'pid mismatch skips'; Terminal = (& $record $good 999); Env = @{}; Expect = 'skip' }
         @{ Name = 'malformed id clears'; Terminal = (& $record (& $labelsFor 'not-a-session')); Env = @{}; Expect = 'clear' }
-        @{ Name = 'transcript found nowhere clears'; Terminal = (& $record (& $labelsFor $idMissing)); Env = @{}; Expect = 'clear' }
+        @{ Name = 'no transcript and claude.cwd gone clears'; Terminal = (& $record (& $labelsFor $idMissing (Join-Path $work 'gone'))); Env = @{}; Expect = 'clear' }
+        @{ Name = 'no transcript and no claude.cwd clears'; Terminal = (& $record @{ 'claude.session' = $idMissing }); Env = @{}; Expect = 'clear' }
         @{ Name = 'no session folder and claude.cwd gone clears'; Terminal = (& $record (& $labelsFor $idNoMatch (Join-Path $work 'gone'))); Env = @{}; Expect = 'clear' }
         @{ Name = 'valid record resumes'; Terminal = (& $record $good); Env = @{}; Expect = 'resume' }
     )
@@ -200,7 +201,9 @@ try {
         Assert-Check "decision: $($case.Name)" ($decision.Action -eq $case.Expect) "(got $($decision.Action): $($decision.Reason))"
     }
     $decision = & $decide (& $record $good)
-    Assert-Check 'decision: resume carries session id, folder and transcript' ($decision.SessionId -eq $sessionId -and $decision.Cwd -eq $sessionFolder -and $decision.Transcript -eq $transcript)
+    Assert-Check 'decision: resume carries session id, folder and transcript' ($decision.SessionId -eq $sessionId -and $decision.Cwd -eq $sessionFolder -and $decision.Transcript -eq $transcript -and -not $decision.Fresh)
+    $decision = & $decide (& $record (& $labelsFor $idMissing))
+    Assert-Check 'decision: no transcript, with claude.cwd there, starts a new session in it (all)' ($decision.Action -eq 'resume' -and $decision.Fresh -and $decision.Cwd -eq $sessionFolder -and $decision.SessionId -eq $idMissing) "(got $($decision.Action), fresh $($decision.Fresh): $($decision.Reason))"
 
     $folderCases = @(
         @{ Name = 'moved transcript resumes in the new folder'; Id = $idMoved; Cwd = $movedFolder; Reason = 'folder from transcript'; Transcript = $movedTranscript }
@@ -254,7 +257,10 @@ try {
     $decision = & $decide $resumable @{} 'ask'
     Assert-Check 'decision: ask carries the session, folder and transcript' ($decision.SessionId -eq $sessionId -and $decision.Cwd -eq $sessionFolder -and $decision.Transcript -eq $transcript)
     Assert-Check 'decision: ask still clears a malformed id' ((& $decide (& $record (& $labelsFor 'not-a-session')) @{} 'ask').Action -eq 'clear')
-    Assert-Check 'decision: ask still clears a session with no transcript' ((& $decide (& $record (& $labelsFor $idMissing)) @{} 'ask').Action -eq 'clear')
+    $decision = & $decide (& $record (& $labelsFor $idMissing)) @{} 'ask'
+    Assert-Check 'decision: ask offers a new session for a session with no transcript' ($decision.Action -eq 'ask' -and $decision.Fresh -and $decision.Cwd -eq $sessionFolder)
+    Assert-Check 'decision: ask still clears a session with no transcript and no folder' ((& $decide (& $record (& $labelsFor $idMissing (Join-Path $work 'gone'))) @{} 'ask').Action -eq 'clear')
+    Assert-Check 'decision: ask with a transcript is not fresh' (-not (& $decide $resumable @{} 'ask').Fresh)
 
     Write-Host '# Start-HcPaneSnapshot'
     $started = Start-HcPaneSnapshot -ScriptRoot $work -BackupDir $fakeBackups -Environment @{ CLAUDECODE = '1' }

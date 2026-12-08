@@ -125,7 +125,7 @@ None at this time.
     The anchor is the nearest sibling in the same `row` or `column` that is a single pane and is already matched or restored. Preceding siblings are tried first, then following ones. Without one, the anchor is the tab's last open pane, going `right`.
   - A tab matched by name, position or running session, as today, uses this. A tab with no match is still created whole.
   - `Fills` entries change from `{OpenTab, Panes}` to `{OpenTab, Restore}`. `Format-HcClaudeImportPlan` lists each restored pane with where it goes, e.g. `shell in <folder>, right of <neighbor's folder>`.
-- [ ] **TASK-9:** Place restored panes in `Import-HcClaudeBackup`.
+- [x] **TASK-9:** Place restored panes in `Import-HcClaudeBackup`.
   - Split each anchor with `pane.split --direction <d> --pane <anchor>`.
   - When `Before` is set, run `pane.swap --pane <new> --target <anchor>`, so the new pane sits before its neighbor.
   - A failed swap is reported in the summary and the import carries on, since the pane exists either way.

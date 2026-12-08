@@ -1049,6 +1049,46 @@ function New-HcTabPanes {
 
 <#
 .SYNOPSIS
+    Creates the panes an open tab lost, each beside the neighbor Get-HcTabRestorePlan chose.
+
+.DESCRIPTION
+    Each pane is split from its anchor: an open pane, or a pane created earlier in this
+    list. Splitting always puts the new pane right of or below its anchor, so when the
+    plan says the pane belongs before its neighbor, the two are swapped. A failed swap
+    is reported and the import carries on, since the pane exists either way.
+
+.PARAMETER Restore
+    The Restore list from Get-HcTabRestorePlan.
+
+.OUTPUTS
+    A hashtable with Panes (one per created pane, in order: Pane, Terminal, Entry) and
+    Problems (lines for the summary).
+#>
+function New-HcRestoredPanes {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Restore)
+    $created = [System.Collections.Generic.List[hashtable]]::new()
+    $problems = [System.Collections.Generic.List[string]]::new()
+    foreach ($entry in $Restore) {
+        $anchor = if ($entry.Anchor -and $entry.Anchor.ContainsKey('Restore')) { $created[$entry.Anchor.Restore].Pane } elseif ($entry.Anchor) { [string]$entry.Anchor.Pane } else { $null }
+        if (-not $anchor) {
+            $problems.Add("couldn't place $(Format-HcPaneAction -Action $entry.Action): the tab has no pane to split")
+            continue
+        }
+        $split = New-HcSplitPane -Pane $anchor -Direction $entry.Direction
+        if ($entry.Before) {
+            try {
+                $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'pane.swap', '--pane', $split.Pane, '--target', $anchor)
+            } catch {
+                $problems.Add("couldn't move the new pane $($split.Pane) before its neighbor: $($_.Exception.Message)")
+            }
+        }
+        $created.Add(@{ Pane = $split.Pane; Terminal = $split.Terminal; Entry = $entry })
+    }
+    return @{ Panes = $created; Problems = $problems }
+}
+
+<#
+.SYNOPSIS
     Waits until a new terminal's shell has drawn its prompt, so the text sent next isn't lost.
 
 .DESCRIPTION
@@ -1126,7 +1166,8 @@ function Initialize-HcPane {
 
 .DESCRIPTION
     Prints the plan from Get-HcClaudeImportPlan, then, unless -WhatIf is set, carries it
-    out: creates Spaces and tabs with herdr-app (without moving the view), splits panes,
+    out: creates Spaces and tabs with herdr-app (without moving the view), splits panes
+    (in an open tab, beside each lost pane's old neighbor; see New-HcRestoredPanes),
     and types each pane's folder change and resume command into its shell. Just before
     a Space's panes are started, the running sessions are read again, so a session the
     automatic resume started meanwhile is left alone.
@@ -1203,12 +1244,9 @@ function Import-HcClaudeBackup {
             for ($i = 0; $i -lt $built.Count; $i++) { $panes.Add(@{ Terminal = $built[$i].Terminal; Action = $tab.Panes[$i] }) }
         }
         foreach ($fill in $entry.Fills) {
-            $lastPane = [string]@(Get-HcOpenTabBlocks -Node $fill.OpenTab.root)[-1].id
-            foreach ($restore in $fill.Restore) {
-                $split = New-HcSplitPane -Pane $lastPane -Direction 'right'
-                $lastPane = $split.Pane
-                $panes.Add(@{ Terminal = $split.Terminal; Action = $restore.Action })
-            }
+            $placed = New-HcRestoredPanes -Restore @($fill.Restore)
+            foreach ($problem in $placed.Problems) { $lines.Add("  $problem") }
+            foreach ($pane in $placed.Panes) { $panes.Add(@{ Terminal = $pane.Terminal; Action = $pane.Entry.Action }) }
         }
 
         # Read the running sessions again just before starting any, so one the automatic

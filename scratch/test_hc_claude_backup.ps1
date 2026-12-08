@@ -397,6 +397,34 @@ try {
     Assert-Check 'splits: siblings are made before any is subdivided' (($calls -join ',') -eq 'right>p0,right>p1,down>p1') "(calls $($calls -join ','))"
     Assert-Check 'splits: each backed-up pane gets its own terminal, in order' ((($built | ForEach-Object { "$($_.Backup.folder)=$($_.Terminal)" }) -join ',') -eq 'a=t0,b=t1,c=t3,d=t2')
 
+    Write-Host '# New-HcRestoredPanes'
+    # The restore list a plan would give: one pane right of an open pane, one below that
+    # new pane, and one placed before an open pane, whose swap fails.
+    $calls.Clear()
+    $script:InvokeHerdrApp = {
+        param([string[]]$Arguments)
+        $global:LASTEXITCODE = 0
+        if ($Arguments[1] -eq 'pane.swap') {
+            $calls.Add("swap $($Arguments[3])<>$($Arguments[5])")
+            if ($Arguments[5] -eq 'p-stuck') { return '{ "error": "swap refused" }' }
+            return '{ "ok": true }'
+        }
+        $calls.Add("split $($Arguments[3])>$($Arguments[5])")
+        '{{ "pane": "n{0}", "terminal": "tn{0}" }}' -f $calls.Count
+    }
+    try {
+        $placed = New-HcRestoredPanes -Restore @(
+            @{ Action = @{ Kind = 'shell'; Folder = 'a' }; Anchor = @{ Pane = 'p-open' }; Direction = 'right'; Before = $false }
+            @{ Action = @{ Kind = 'shell'; Folder = 'b' }; Anchor = @{ Restore = 0 }; Direction = 'down'; Before = $false }
+            @{ Action = @{ Kind = 'shell'; Folder = 'c' }; Anchor = @{ Pane = 'p-first' }; Direction = 'right'; Before = $true }
+            @{ Action = @{ Kind = 'shell'; Folder = 'd' }; Anchor = @{ Pane = 'p-stuck' }; Direction = 'down'; Before = $true }
+        )
+    } finally {
+        $script:InvokeHerdrApp = $savedRunner
+    }
+    Assert-Check 'placement: each pane is split from its anchor, a created one included' (($calls -join ',') -eq 'split right>p-open,split down>n1,split right>p-first,swap n3<>p-first,split down>p-stuck,swap n5<>p-stuck') "(calls $($calls -join ','))"
+    Assert-Check 'placement: a failed swap is reported, and the pane is kept' ($placed.Panes.Count -eq 4 -and $placed.Problems.Count -eq 1 -and $placed.Problems[0] -like '*swap refused*')
+
     Write-Host '# Initialize-HcPane on a remote shell'
     # A stand-in hc: `get` reports the shell, `read` a settled screen, `send` is recorded.
     $sent = [System.Collections.Generic.List[string]]::new()

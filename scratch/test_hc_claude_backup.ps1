@@ -425,6 +425,37 @@ try {
     Assert-Check 'placement: each pane is split from its anchor, a created one included' (($calls -join ',') -eq 'split right>p-open,split down>n1,split right>p-first,swap n3<>p-first,split down>p-stuck,swap n5<>p-stuck') "(calls $($calls -join ','))"
     Assert-Check 'placement: a failed swap is reported, and the pane is kept' ($placed.Panes.Count -eq 4 -and $placed.Problems.Count -eq 1 -and $placed.Problems[0] -like '*swap refused*')
 
+    Write-Host '# Move-HcRestoredTabs'
+    # A stand-in herdr-app: ls shows the Space's tabs in the given order, tab.move is recorded.
+    $moves = [System.Collections.Generic.List[string]]::new()
+    $lsTabs = @()
+    $script:InvokeHerdrApp = {
+        param([string[]]$Arguments)
+        $global:LASTEXITCODE = 0
+        if ($Arguments[0] -eq 'ls') {
+            return (@{ spaces = @(@{ id = 'sp-o'; tabs = @($lsTabs | ForEach-Object { @{ id = "id-$_"; terminals = @(@{ terminal = "t-$_" }) } }) }) } | ConvertTo-Json -Depth 10)
+        }
+        $moves.Add("$($Arguments[3])@$($Arguments[5])")
+        '{ "ok": true }'
+    }
+    $openItem = { param([string]$Name) @{ OpenTab = @{ id = "id-$Name" }; Create = $null } }
+    $createItem = { param([string]$Name) @{ OpenTab = $null; Create = @{ Tab = @{ name = $Name }; Terminal = "t-$Name" } } }
+    try {
+        $lsTabs = @('a', 'c', 'b')
+        $problems = @(Move-HcRestoredTabs -SpaceId 'sp-o' -Order @((& $openItem 'a'), (& $createItem 'b'), (& $openItem 'c')))
+        Assert-Check 'tab order: a restored middle tab is moved to position 2' (($moves -join ',') -eq 'id-b@2' -and $problems.Count -eq 0) "(moves $($moves -join ','))"
+        $moves.Clear()
+        $lsTabs = @('b', 'a')
+        $null = Move-HcRestoredTabs -SpaceId 'sp-o' -Order @((& $createItem 'a'), (& $openItem 'b'))
+        Assert-Check 'tab order: a restored first tab is moved to position 1' (($moves -join ',') -eq 'id-a@1') "(moves $($moves -join ','))"
+        $moves.Clear()
+        $lsTabs = @('x', 'a', 'b')
+        $null = Move-HcRestoredTabs -SpaceId 'sp-o' -Order @((& $openItem 'a'), (& $createItem 'b'))
+        Assert-Check 'tab order: a tab already in place after an unrelated open tab is not moved' ($moves.Count -eq 0) "(moves $($moves -join ','))"
+    } finally {
+        $script:InvokeHerdrApp = $savedRunner
+    }
+
     Write-Host '# Initialize-HcPane on a remote shell'
     # A stand-in hc: `get` reports the shell, `read` a settled screen, `send` is recorded.
     $sent = [System.Collections.Generic.List[string]]::new()

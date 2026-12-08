@@ -782,8 +782,9 @@ function Get-HcTabRestorePlan {
 
 .OUTPUTS
     One hashtable per Space: Action, Space, OpenSpace, Present, Missing, Tabs (tabs to
-    create, each with Tab and Panes) and Fills (each with OpenTab, and Restore and
-    Matched from Get-HcTabRestorePlan).
+    create, each with Tab and Panes), Fills (each with OpenTab, and Restore and
+    Matched from Get-HcTabRestorePlan) and, for an open Space, Order (every backed-up
+    tab in order, each with OpenTab or Create, the Tabs entry that creates it).
 #>
 function Get-HcClaudeImportPlan {
     param(
@@ -822,6 +823,9 @@ function Get-HcClaudeImportPlan {
         }
 
         $openTabs = @($entry.OpenSpace.tabs)
+        # Every backed-up tab in order, open or about to be created, so created tabs can
+        # be moved back to their place among them (Move-HcRestoredTabs).
+        $entry.Order = [System.Collections.Generic.List[hashtable]]::new()
         $tabIndex = 0
         foreach ($tab in @($space.tabs)) {
             $panes = @(Get-HcBackupPanes -Node $tab.root)
@@ -843,8 +847,11 @@ function Get-HcClaudeImportPlan {
             if ($target) {
                 $tabPlan = Get-HcTabRestorePlan -BackupTab $tab -OpenTab $target -Live $Live -Present $present -Machine $machine -ProjectsRoot $ProjectsRoot
                 if ($tabPlan.Restore.Count -gt 0) { $entry.Fills.Add(@{ OpenTab = $target; Restore = $tabPlan.Restore; Matched = $tabPlan.Matched }) }
+                $entry.Order.Add(@{ OpenTab = $target; Create = $null })
             } else {
-                $entry.Tabs.Add(@{ Tab = $tab; Panes = @($panes | ForEach-Object { & $paneAction $_ }) })
+                $created = @{ Tab = $tab; Panes = @($panes | ForEach-Object { & $paneAction $_ }) }
+                $entry.Tabs.Add($created)
+                $entry.Order.Add(@{ OpenTab = $null; Create = $created })
             }
         }
         $entry.Action = if ($entry.Tabs.Count -gt 0 -or $entry.Fills.Count -gt 0) { 'fill' } else { 'skip' }
@@ -1089,6 +1096,72 @@ function New-HcRestoredPanes {
 
 <#
 .SYNOPSIS
+    Moves the tabs an import created in an open Space back to their place among its tabs.
+
+.DESCRIPTION
+    tab.new always adds a tab last. Each created tab goes right after the nearest
+    backed-up tab before it that is in the Space (open, or created just before), or
+    first when there is none. Positions are counted in the Space as it is, so open tabs
+    that aren't in the backup keep their place. A created tab's id is found with
+    `herdr-app ls`, by the tab holding its first terminal, unless tab.new gave it.
+
+.PARAMETER SpaceId
+    The open Space's id.
+.PARAMETER Order
+    The plan entry's Order: every backed-up tab in order, each with OpenTab or Create
+    (the Tabs entry, which the import gave a Terminal and maybe a TabId).
+
+.OUTPUTS
+    One line per problem, for the summary. A tab that can't be moved stays last.
+#>
+function Move-HcRestoredTabs {
+    param(
+        [Parameter(Mandatory)][string]$SpaceId,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Order
+    )
+    $listing = Invoke-HcHerdrAppCommand -Arguments @('ls')
+    $space = @($listing.spaces) | Where-Object { [string]$_.id -eq $SpaceId } | Select-Object -First 1
+    if (-not $space) { return "couldn't find the Space to put its tabs in order" }
+    $current = [System.Collections.Generic.List[string]]::new()
+    foreach ($tab in @($space.tabs)) { $current.Add([string]$tab.id) }
+
+    $idOf = {
+        param($Item)
+        if ($Item.OpenTab) { return [string]$Item.OpenTab.id }
+        if ($Item.Create.TabId) { return [string]$Item.Create.TabId }
+        $holder = @($space.tabs) | Where-Object { @($_.terminals | ForEach-Object { [string]$_.terminal }) -contains [string]$Item.Create.Terminal } | Select-Object -First 1
+        if ($holder) { return [string]$holder.id }
+        return $null
+    }
+    $ids = @(foreach ($item in $Order) { & $idOf $item })
+
+    for ($i = 0; $i -lt $Order.Count; $i++) {
+        if (-not $Order[$i].Create) { continue }
+        $id = $ids[$i]
+        if (-not $id -or -not $current.Contains($id)) {
+            "couldn't find restored tab $(if ($Order[$i].Create.Tab.name) { "'$($Order[$i].Create.Tab.name)'" } else { $i + 1 }) to move it; it stays last"
+            continue
+        }
+        $previous = $null
+        for ($j = $i - 1; $j -ge 0; $j--) { if ($ids[$j] -and $current.Contains($ids[$j])) { $previous = $ids[$j]; break } }
+        $from = $current.IndexOf($id)
+        [void]$current.Remove($id)
+        $index = if ($previous) { $current.IndexOf($previous) + 1 } else { 0 }
+        $current.Insert($index, $id)
+        if ($index -eq $from) { continue }
+        try {
+            $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'tab.move', '--id', $id, '--index', [string]($index + 1))
+        } catch {
+            # Keep the local order true to the window: the tab stayed where it was.
+            [void]$current.Remove($id)
+            $current.Insert($from, $id)
+            "couldn't move restored tab $id to position $($index + 1): $($_.Exception.Message)"
+        }
+    }
+}
+
+<#
+.SYNOPSIS
     Waits until a new terminal's shell has drawn its prompt, so the text sent next isn't lost.
 
 .DESCRIPTION
@@ -1238,10 +1311,21 @@ function Import-HcClaudeBackup {
             } else {
                 $tabArgs = @('do', 'tab.new', '--space', $spaceId, '--folder', [string]$space.folder, '--focus', 'false')
                 if ($tab.Tab.name) { $tabArgs += @('--name', [string]$tab.Tab.name) }
-                $terminal = [string](Invoke-HcHerdrAppCommand -Arguments $tabArgs).terminal
+                $answer = Invoke-HcHerdrAppCommand -Arguments $tabArgs
+                $terminal = [string]$answer.terminal
+                if ($answer.PSObject.Properties['tab']) { $tab.TabId = [string]$answer.tab }
             }
+            $tab.Terminal = $terminal
             $built = @(New-HcTabPanes -Node $tab.Tab.root -Pane (Get-HcPaneForTerminal -Terminal $terminal) -Terminal $terminal)
             for ($i = 0; $i -lt $built.Count; $i++) { $panes.Add(@{ Terminal = $built[$i].Terminal; Action = $tab.Panes[$i] }) }
+        }
+        # tab.new adds a tab last; in an open Space, move each back to its place.
+        if ($entry.Action -eq 'fill' -and $tabs.Count -gt 0) {
+            try {
+                foreach ($problem in Move-HcRestoredTabs -SpaceId $spaceId -Order @($entry.Order)) { $lines.Add("  $problem") }
+            } catch {
+                $lines.Add("  couldn't put the restored tabs back in their place: $($_.Exception.Message)")
+            }
         }
         foreach ($fill in $entry.Fills) {
             $placed = New-HcRestoredPanes -Restore @($fill.Restore)

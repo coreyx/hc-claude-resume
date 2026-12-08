@@ -134,7 +134,7 @@ None at this time.
 ### Tab order
 
 #### [MODIFY] `hc-claude-backup.ps1`
-- [ ] **TASK-10:** After a fill creates tabs in an open Space, move each one to its place with `tab.move --id <tab> --index <n>`.
+- [x] **TASK-10:** After a fill creates tabs in an open Space, move each one to its place with `tab.move --id <tab> --index <n>`.
   - `<n>` is one more than the number of tabs before it in the backup that are open or were just restored.
   - Look up the new tab's id with `herdr-app ls`, via the tab holding its first terminal.
   - Open tabs that aren't in the backup keep their place.

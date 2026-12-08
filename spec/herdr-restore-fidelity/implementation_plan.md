@@ -19,7 +19,7 @@ This makes restoring work like a browser restoring its tabs. A backup restores e
 > [!IMPORTANT]
 > **Panes in an open tab are matched one by one.** Today, filling an open tab only looks at sessions: a missing session gets a new pane, and plain shells are never added. After this change:
 > - **Panes with a conversation** (a session with a transcript, or any remote session) work as now. If no live terminal carries the session, it gets a new pane that resumes it, even when you ended it on purpose after the backup was taken: a restore is a restore.
-> - **Shape panes** (plain shells, and Claude panes with no conversation yet) are matched to the tab's open panes that no session claimed: by folder first, then by order. Only the shape panes left without a match are restored.
+> - **Shape panes** (plain shells, and Claude panes with no conversation yet) are matched to the tab's open panes that no session claimed: first by terminal (the pane still shows the terminal it showed when the backup was taken), then by name, then by folder, then by order. Only the shape panes left without a match are restored.
 >
 > So a tab that lost a shell gets it back, and a tab whose panes are all still there gets nothing added, even if a pane has since moved to another folder. This also fixes the bug in the previous spec, where a session that couldn't be resumed added an empty shell pane to an open tab.
 
@@ -38,6 +38,9 @@ This makes restoring work like a browser restoring its tabs. A backup restores e
 > A session ended by a herdr-core stop does **not** trigger one. During a stop, terminals are ending and the snapshot could record panes as shells that still had sessions, which would make the newest backup worse than the one before.
 >
 > Every trigger goes through the same check, so there's still at most one snapshot per `snapshotMinutes`, and a change made within that window is saved at the next trigger after it. After a herdr-core restart, every recovered pane's shell starts at once. A lock file lets only one of them start the snapshot.
+
+> [!NOTE]
+> **Backups record each pane's terminal.** Herdr reports only the folder a terminal *started* in, not where its shell is now, and panes split in one tab usually start in the same folder. So folder and order alone can't tell which of several panes was closed. Each pane in a backup now gets an optional `terminal` field, its terminal address (such as `t1x`), and matching checks it first. While Herdr keeps running, that identifies every pane exactly. It isn't verified yet whether herdr-core keeps terminal addresses across a stop and start. In case an address is ever given to a different terminal, a terminal match also needs the open terminal's starting folder to equal the pane's backed-up folder, which is always true of the same terminal. Without a terminal match, matching falls back to name, folder and order. The format stays version 1.
 
 > [!NOTE]
 > **The snapshot code moves into its own small script,** `hc-claude-snapshot.ps1`, which both the hook and the profile step load. The hook can't load the backup script, because that would run the resume step. The installer copies it with the other three.
@@ -115,7 +118,7 @@ None at this time.
     - A content pane whose session is present claims the open pane that carries it.
     - A content pane whose session is missing is restored, with the action from `Get-HcPaneAction`.
   - **Shape panes** are backup panes with no session, or with a local session that has no transcript.
-    - They're matched to unclaimed open panes: first by name (a non-empty backup `name` equal to the open pane's `title`), then by folder (`Test-HcSameFolder` of the backup `folder` against the open pane's `cwd`), then the rest by order in the tree.
+    - They're matched to unclaimed open panes: first by terminal (TASK-17), then by name (a non-empty backup `name` equal to the open pane's `title`), then by folder (`Test-HcSameFolder` of the backup `folder` against the open pane's `cwd`), then the rest by order in the tree.
     - A shape pane left unmatched is restored: `shell` or `new`.
   - **Output:** the panes to restore, in backup tree order. Each records its action and an anchor:
     - `Anchor`: the open pane id, or the index of an earlier restored pane;
@@ -125,6 +128,10 @@ None at this time.
     The anchor is the nearest sibling in the same `row` or `column` that is a single pane and is already matched or restored. Preceding siblings are tried first, then following ones. Without one, the anchor is the tab's last open pane, going `right`.
   - A tab matched by name, position or running session, as today, uses this. A tab with no match is still created whole.
   - `Fills` entries change from `{OpenTab, Panes}` to `{OpenTab, Restore}`. `Format-HcClaudeImportPlan` lists each restored pane with where it goes, e.g. `shell in <folder>, right of <neighbor's folder>`.
+- [ ] **TASK-17:** Match shape panes by terminal first.
+  - In `ConvertTo-HcBackupNode`, write each pane's terminal address as `terminal`. Remove "terminal addresses are not kept" from its help.
+  - In `Get-HcTabRestorePlan`, before the name rule, match a shape pane to the unclaimed open pane whose terminal equals its `terminal` and whose `cwd` is the pane's backed-up `folder` (a terminal's starting folder never changes, so this only rules out a reused address). Content panes are unchanged: a missing session still gets a new pane.
+  - Keep `terminal` in `Get-HcBackupFingerprint`, so when panes get new addresses (for example after a herdr-core restart, if it assigns new ones), the next snapshot records them and a stale address can't match a different pane.
 - [x] **TASK-9:** Place restored panes in `Import-HcClaudeBackup`.
   - Split each anchor with `pane.split --direction <d> --pane <anchor>`.
   - When `Before` is set, run `pane.swap --pane <new> --target <anchor>`, so the new pane sits before its neighbor.
@@ -207,10 +214,13 @@ None at this time.
    - A restored pane whose neighbor came after it gets `Before`.
    - With no neighbor in its row or column, it goes right of the tab's last pane.
    - A blank-session pane that's restored gets `new`.
+   - **Same folder:** a tab of three shells that all started in one folder, with the middle one closed, gets the middle one back, matched by terminal, between the other two.
+   - A pane whose terminal is still open is matched to it ahead of name and folder, but not when that terminal's folder differs from the backed-up one. A backup without `terminal` fields still matches by name, folder and order.
 6. **Placement** with a recording runner: the expected `pane.split` calls, and `pane.swap --target` for `Before`.
 7. **Tab order** with a recording runner: a missing middle tab gets `tab.move` to index 2, and a missing first tab to index 1.
 8. **Pane names.**
    - A block `title` becomes the backup pane's `name`. A block without one gets no `name`.
+   - Each pane records its `terminal`, and a change of terminal changes the fingerprint.
    - Renaming a pane changes the fingerprint.
    - A shape pane is matched by name ahead of folder.
    - With a recording runner, restored panes get `pane.rename`. A matched pane with an empty title gets it too, and one with a different title doesn't.

@@ -128,7 +128,7 @@ None at this time.
     The anchor is the nearest sibling in the same `row` or `column` that is a single pane and is already matched or restored. Preceding siblings are tried first, then following ones. Without one, the anchor is the tab's last open pane, going `right`.
   - A tab matched by name, position or running session, as today, uses this. A tab with no match is still created whole.
   - `Fills` entries change from `{OpenTab, Panes}` to `{OpenTab, Restore}`. `Format-HcClaudeImportPlan` lists each restored pane with where it goes, e.g. `shell in <folder>, right of <neighbor's folder>`.
-- [ ] **TASK-17:** Match shape panes by terminal first.
+- [x] **TASK-17:** Match shape panes by terminal first.
   - In `ConvertTo-HcBackupNode`, write each pane's terminal address as `terminal`. Remove "terminal addresses are not kept" from its help.
   - In `Get-HcTabRestorePlan`, before the name rule, match a shape pane to the unclaimed open pane whose terminal equals its `terminal` and whose `cwd` is the pane's backed-up `folder` (a terminal's starting folder never changes, so this only rules out a reused address). Content panes are unchanged: a missing session still gets a new pane.
   - Keep `terminal` in `Get-HcBackupFingerprint`, so when panes get new addresses (for example after a herdr-core restart, if it assigns new ones), the next snapshot records them and a stale address can't match a different pane.

@@ -165,8 +165,10 @@ function Get-HcSpaceMachine {
     one, its Claude session. Names are part of the backup's content, so renaming a pane
     makes the next automatic snapshot count as a change. Blocks
     that show something else, such as a mod, are dropped, and so is a container left
-    empty. Layout ids and terminal addresses are not kept: they mean nothing after a
-    restore.
+    empty. Layout ids are not kept: they mean nothing after a restore. Each pane's
+    terminal address is kept, because it is what tells apart panes that started in
+    the same folder when an import matches the panes of an open tab
+    (Get-HcTabRestorePlan). It counts as content, so new addresses are saved too.
 
 .OUTPUTS
     An ordered hashtable, or $null when nothing in the node is kept.
@@ -183,7 +185,7 @@ function ConvertTo-HcBackupNode {
     if ($Node.type -eq 'block') {
         if (-not ($Node.content -and $Node.content.terminal)) { return $null }
         $record = $Terminals[[string]$Node.content.terminal]
-        $pane = [ordered]@{ type = 'pane'; folder = $SpaceFolder; session = $null; sessionFolder = $null }
+        $pane = [ordered]@{ type = 'pane'; folder = $SpaceFolder; terminal = [string]$Node.content.terminal; session = $null; sessionFolder = $null }
         $title = if ($Node.PSObject.Properties['title']) { [string]$Node.title } else { '' }
         if ($title) { $pane.Insert(1, 'name', $title) }
         if (-not $record) { return $pane }
@@ -618,9 +620,16 @@ function Get-HcBackupPaneSlots {
        restored, with the action from Get-HcPaneAction.
     3. A shape pane is one with nothing to resume: a shell, or a local session with no
        transcript. Shape panes keep the tab's shape, so they are matched to the open
-       panes nobody claimed: first by name (a backed-up name equal to the pane's
-       title), then by folder (the pane's current folder), then the rest in tree order.
-       Only shape panes left without a match are restored.
+       panes nobody claimed: first by terminal (the open pane still shows the
+       backed-up terminal), then by name (a backed-up name equal to the pane's title),
+       then by folder, then the rest in tree order. Only shape panes left without a
+       match are restored.
+
+    Herdr reports the folder a terminal started in, not where its shell is now, and
+    panes split in one tab usually start in the same folder, so the terminal is the
+    clue that tells them apart. A terminal match also needs the open terminal's folder
+    to equal the backed-up one: the same terminal always passes, since its starting
+    folder never changes, so this only rules out an address given to another terminal.
 
     A restored pane goes beside its nearest backed-up sibling in the same row or
     column that is a single pane and is already matched or restored, preceding
@@ -696,8 +705,9 @@ function Get-HcTabRestorePlan {
         if ($content) { $restoreSlot[$i] = $true } else { $shapes.Add($i) }
     }
 
-    # Shape panes: by name, then by folder, then the rest in order.
+    # Shape panes: by terminal, then by name, then by folder, then the rest in order.
     $rules = @(
+        { param($Pane, $Candidate) $terminal = if ($Pane.PSObject.Properties['terminal']) { [string]$Pane.terminal } else { '' }; $terminal -and $terminal -eq $Candidate.Terminal -and $Candidate.Cwd -and (Test-HcSameFolder ([string]$Pane.folder) $Candidate.Cwd) }
         { param($Pane, $Candidate) $name = if ($Pane.PSObject.Properties['name']) { [string]$Pane.name } else { '' }; $name -and $name -ceq $Candidate.Title }
         { param($Pane, $Candidate) $Candidate.Cwd -and (Test-HcSameFolder ([string]$Pane.folder) $Candidate.Cwd) }
         { param($Pane, $Candidate) $true }

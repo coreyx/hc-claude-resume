@@ -118,7 +118,11 @@ try {
     $renamed.spaces[0].tabs[0].root.children[1].children[0].name = 'renamed'
     Assert-Check 'backup: renaming a pane changes the fingerprint' ((Get-HcBackupFingerprint -Backup $renamed) -ne (Get-HcBackupFingerprint -Backup $backup))
     $text = $backup | ConvertTo-Json -Depth 30
-    Assert-Check 'backup: no layout ids or terminal addresses are kept' (-not ($text -match '"(sp1|tb1|p1|c1|t1|t2|box/t1)"'))
+    Assert-Check 'backup: no layout ids are kept' (-not ($text -match '"(sp1|tb1|p1|c1)"'))
+    Assert-Check "backup: each pane keeps its terminal, a closed one's included" ($panes[0].terminal -eq 't1' -and $panes[2].terminal -eq 'tgone' -and $remotePane.terminal -eq 'box/t1')
+    $moved = ($backup | ConvertTo-Json -Depth 50) | ConvertFrom-Json
+    $moved.spaces[0].tabs[0].root.children[0].terminal = 't99'
+    Assert-Check 'backup: a pane on a new terminal changes the fingerprint' ((Get-HcBackupFingerprint -Backup $moved) -ne (Get-HcBackupFingerprint -Backup $backup))
 
     # --- 2. Settings ---------------------------------------------------------------
     Write-Host '# Get-HcClaudeBackupSettings'
@@ -322,7 +326,7 @@ try {
         param($Root)
         ConvertFrom-TestJson (@{ name = 'tab'; root = $Root } | ConvertTo-Json -Depth 20)
     }
-    $shellPane = { param([string]$Folder, [string]$Name) $p = @{ type = 'pane'; folder = $Folder; session = $null; sessionFolder = $null }; if ($Name) { $p.name = $Name }; $p }
+    $shellPane = { param([string]$Folder, [string]$Name, [string]$Terminal) $p = @{ type = 'pane'; folder = $Folder; session = $null; sessionFolder = $null }; if ($Name) { $p.name = $Name }; if ($Terminal) { $p.terminal = $Terminal }; $p }
     $sessionPane = { param([string]$Folder, [string]$Session) @{ type = 'pane'; folder = $Folder; session = $Session; sessionFolder = $Folder } }
     $openTab = {
         param([object[]]$Blocks, [string]$Type = 'row')
@@ -370,6 +374,20 @@ try {
     $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $shellPane $folderA 'logs'), (& $shellPane $folderB)) }) (& $openTab @(@{ T = 't1st'; Title = '' }, @{ T = 't2nd'; Title = 'logs' })) @{ 't1st' = (& $liveAt $folderA); 't2nd' = (& $liveAt $folderB) }
     $pairs = @($result.Matched | ForEach-Object { "$([string]$_.Backup.folder)=$($_.Open.Terminal)" }) -join ','
     Assert-Check 'tab plan: a shape pane is matched by name ahead of folder' ($result.Restore.Count -eq 0 -and $pairs -eq "$folderA=t2nd,$folderB=t1st") "(pairs $pairs)"
+
+    # Three shells that all started in one folder, the middle one closed: only the
+    # terminal says which one is gone.
+    $sameFolder = & $backupTab @{ type = 'row'; children = @((& $shellPane $folderA '' 'tl'), (& $shellPane $folderA '' 'tm'), (& $shellPane $folderA '' 'tr')) }
+    $result = & $tabPlan $sameFolder (& $openTab @(@{ T = 'tl' }, @{ T = 'tr' })) @{ 'tl' = (& $liveAt $folderA); 'tr' = (& $liveAt $folderA) }
+    $r = $result.Restore
+    Assert-Check 'tab plan: same folder, middle closed: the middle comes back between the other two' ($r.Count -eq 1 -and $r[0].Backup.terminal -eq 'tm' -and $r[0].Anchor.Pane -eq 'p-tl' -and $r[0].Direction -eq 'right' -and -not $r[0].Before)
+
+    $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $shellPane $folderA 'x' 'tq'), (& $shellPane $folderA)) }) (& $openTab @(@{ T = 'tz'; Title = 'x' }, @{ T = 'tq' })) @{ 'tz' = (& $liveAt $folderA); 'tq' = (& $liveAt $folderA) }
+    $pairs = @($result.Matched | ForEach-Object { "$([string]$_.Backup.terminal)=$($_.Open.Terminal)" }) -join ','
+    Assert-Check 'tab plan: a pane still on its terminal is matched to it ahead of name and folder' ($result.Restore.Count -eq 0 -and $pairs -eq 'tq=tq,=tz') "(pairs $pairs)"
+
+    $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $shellPane $folderA '' 'tr'), (& $shellPane $folderB)) }) (& $openTab @(@{ T = 'tr' })) @{ 'tr' = (& $liveAt $folderB) }
+    Assert-Check 'tab plan: a terminal address now on a terminal from another folder is not a match' ($result.Restore.Count -eq 1 -and $result.Restore[0].Action.Folder -eq $folderA -and $result.Matched[0].Backup.folder -eq $folderB)
 
     $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $shellPane $folderA 'logs'), (& $shellPane $folderB 'build'), (& $shellPane $folderC 'gone')) }) (& $openTab @(@{ T = 'tna'; Title = '' }, @{ T = 'tnb'; Title = 'mine' })) @{ 'tna' = (& $liveAt $folderA); 'tnb' = (& $liveAt $folderB) }
     $renames = @($result.Renames | ForEach-Object { "$($_.Pane)=$($_.Name)" }) -join ','

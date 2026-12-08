@@ -63,7 +63,7 @@ None at this time.
 ### Snapshots
 
 #### [NEW] `hc-claude-snapshot.ps1`
-- [ ] **TASK-1:** Move the hook's snapshot code here, with no side effects when loaded, so both the hook and the profile step can use it.
+- [x] **TASK-1:** Move the hook's snapshot code here, with no side effects when loaded, so both the hook and the profile step can use it.
   - `Get-HcSnapshotMinutes -ConfigPath -Log` is the hook's current `Get-SnapshotMinutes`: default 5, a bad value logged and replaced by 5.
   - `Start-HcAutoSnapshot -ScriptRoot -BackupDir -Log` keeps today's checks: off at 0, backup script missing, newest `auto-*.json` younger than `snapshotMinutes`.
   - It then claims `<BackupDir>/.snapshot.lock` with `FileMode.CreateNew`. If the lock exists and is less than 2 minutes old, it returns without starting anything. An older lock is stale: it's removed and claimed once more.

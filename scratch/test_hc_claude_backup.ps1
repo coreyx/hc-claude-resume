@@ -174,6 +174,43 @@ try {
     Remove-HcOldSnapshots -BackupDir $pruneDir -KeepSnapshots 3 -KeepDailySnapshots 0 -Now ([datetime]'2026-03-10T21:00:00')
     Assert-Check 'prune: keepSnapshots 3 and keepDailySnapshots 0 keep exactly 3' (@(Get-HcAutoSnapshots -BackupDir $pruneDir).Count -eq 3)
 
+    # --- 3b. Snapshot helper -------------------------------------------------------
+    Write-Host '# Start-HcAutoSnapshot'
+    . (Join-Path $repo 'hc-claude-snapshot.ps1')
+    # A folder holding a stand-in backup script that records how it was started.
+    $snapRoot = Join-Path $work 'snap'
+    $snapBackups = Join-Path $work 'snap-backups'
+    New-Item -ItemType Directory -Path $snapRoot | Out-Null
+    $snapMarker = Join-Path $snapRoot 'started.txt'
+    Set-Content -LiteralPath (Join-Path $snapRoot 'hc-claude-backup.ps1') -Value "Set-Content -LiteralPath '$snapMarker' -Value (`$args -join ' ')"
+    $snapLock = Join-Path $snapBackups '.snapshot.lock'
+    $snapLog = [System.Collections.Generic.List[string]]::new()
+    $startSnapshot = {
+        Remove-Item -LiteralPath $snapMarker -ErrorAction SilentlyContinue
+        $started = Start-HcAutoSnapshot -ScriptRoot $snapRoot -BackupDir $snapBackups -Log { param($m) $snapLog.Add($m) }
+        if ($started) {
+            $deadline = (Get-Date).AddSeconds(8)
+            while (-not (Test-Path -LiteralPath $snapMarker) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+        }
+        @{ Started = $started; Ran = (Test-Path -LiteralPath $snapMarker) }
+    }
+    $run = & $startSnapshot
+    Assert-Check 'snapshot: with no snapshot yet, one is started and the lock is claimed' ($run.Started -and $run.Ran -and (Test-Path -LiteralPath $snapLock) -and $snapLog -contains 'snapshot started')
+    Assert-Check 'snapshot: while the lock is fresh, nothing is started' (-not (& $startSnapshot).Started)
+    (Get-Item -LiteralPath $snapLock).LastWriteTime = (Get-Date).AddMinutes(-3)
+    Assert-Check 'snapshot: a lock older than 2 minutes is replaced' ((& $startSnapshot).Started -and (Get-Item -LiteralPath $snapLock).LastWriteTime -gt (Get-Date).AddMinutes(-1))
+    Remove-Item -LiteralPath $snapLock
+    $snapRecent = Join-Path $snapBackups 'auto-20260101-000000.json'
+    Set-Content -LiteralPath $snapRecent -Value '{}'
+    Assert-Check 'snapshot: a recent snapshot means none is started' (-not (& $startSnapshot).Started -and -not (Test-Path -LiteralPath $snapLock))
+    Remove-Item -LiteralPath $snapRecent
+    Set-Content -LiteralPath (Join-Path $snapRoot 'config.json') -Value '{ "snapshotMinutes": 0 }'
+    Assert-Check 'snapshot: snapshotMinutes 0 never starts one' (-not (& $startSnapshot).Started)
+    Set-Content -LiteralPath (Join-Path $snapRoot 'config.json') -Value '{ "snapshotMinutes": "often" }'
+    $snapLog.Clear()
+    $minutes = Get-HcSnapshotMinutes -ConfigPath (Join-Path $snapRoot 'config.json') -Log { param($m) $snapLog.Add($m) }
+    Assert-Check 'snapshot: a bad snapshotMinutes is logged and 5 used' ($minutes -eq 5 -and $snapLog.Count -eq 1)
+
     # --- 4. Import plan ------------------------------------------------------------
     Write-Host '# Get-HcClaudeImportPlan'
     # The backup as read back from a file, with a second tab in alpha: one session whose

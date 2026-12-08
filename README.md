@@ -8,7 +8,7 @@ hc-claude-resume adds the missing piece on your side, without changing Herdr:
 
 1. **A Claude Code hook** (`hc-claude-session.ps1`). When a session starts, it records the session on its herdr-core terminal as labels. herdr-core keeps labels when it recovers a terminal.
 2. **A PowerShell profile step** (`hc-claude-resume.ps1`). When a recovered terminal's shell starts, it reads those labels, finds the session's transcript, and runs `claude --resume <id>` in the session's folder. By default it asks first (see [Resume modes](#resume-modes)).
-3. **A backup script** (`hc-claude-backup.ps1`). It saves your Spaces, tabs, panes and their Claude sessions to a file, automatically every few minutes and whenever you ask, and restores whatever is missing from such a file into the Herdr window. It's the fallback for when the automatic resume can't help (see [Backup and restore](#backup-and-restore)).
+3. **A backup script** (`hc-claude-backup.ps1`). It saves your Spaces, tabs, panes and their Claude sessions to a file, automatically as you work and whenever you ask, and restores whatever is missing from such a file into the Herdr window. It's the fallback for when the automatic resume can't help (see [Backup and restore](#backup-and-restore)). A small helper, `hc-claude-snapshot.ps1`, starts the automatic snapshots.
 
 It's for Windows, with PowerShell 7 (`pwsh`) as the pane shell. It was built against herdr-core 0.1.22 and herdr-app 0.1.17.
 
@@ -22,7 +22,7 @@ pwsh -NoProfile -File install.ps1
 
 The installer:
 
-- copies the three scripts to `~/.claude/hooks/hc-claude-resume/`;
+- copies the four scripts to `~/.claude/hooks/hc-claude-resume/`;
 - backs up `~/.claude/settings.json` to `settings.json.bak-<timestamp>`, then adds a `SessionStart` and a `SessionEnd` hook. Rewriting the file may change its whitespace;
 - adds a marked block to your PowerShell profile (`$PROFILE.CurrentUserAllHosts`), creating the profile if it doesn't exist;
 - writes the [settings](#settings) to `config.json`: the resume mode `ask` and the snapshot defaults, or the values you pass with `-Mode`, `-SnapshotMinutes`, `-KeepSnapshots` and `-KeepDailySnapshots`.
@@ -56,6 +56,14 @@ Resume Claude session 1a2b3c4d in <folder>? (last active 2 h ago) [Y/n]
 - **Enter or `y`** resumes the session.
 - **`n`, Esc or Ctrl+C** gives a plain shell. The pane forgets the session, so the next recovery doesn't ask about it again. The pane prints the `claude --resume <id>` command, in case you want it back later.
 
+A pane where Claude was open but had no conversation yet has nothing to resume (see [What gets resumed](#what-gets-resumed)). It asks instead:
+
+```
+Start a new Claude session in <folder>? (session 1a2b3c4d had no conversation to resume) [Y/n]
+```
+
+Enter or `y` starts a new `claude` in that folder, and `n` leaves a shell and forgets the session. In `all` mode the new session starts straight away.
+
 The prompt waits for an answer, with no timeout, so the pane's shell isn't usable until you answer. A session that can't be resumed is never offered. If the shell has no one to ask, for example because its input is redirected, it doesn't resume and keeps the record.
 
 To change the mode, run the installer again:
@@ -78,7 +86,9 @@ In `ask` or `all` mode, a recovered pane resumes its session when all of these h
 
 - Claude was started directly in the pane's own shell.
 - You didn't end the session yourself. `/exit`, Ctrl+D and logging out forget it. `/clear` records the new session that replaces it.
-- The session's transcript still exists. If Claude has no transcript for it any more, the step clears the record and says why.
+- The session's transcript still exists.
+
+When the transcript doesn't exist, the pane starts a **new** Claude session in the session's folder (`claude.cwd`) instead, asking first in `ask` mode. Claude Code writes a transcript only once something is typed, even a local command like `/reload-plugins`, so a pane where Claude sat unused has none. Claude Code also deletes old transcripts, after 30 days by default. Either way the pane ran Claude, so a fresh Claude is the closest thing to what was there. If that folder is gone too, the step clears the record and says why.
 
 The session comes back in its own folder, as of when herdr-core stopped:
 
@@ -106,13 +116,23 @@ The automatic resume depends on herdr-core bringing your terminals back with the
 
 ### What a backup holds
 
-A backup is a JSON file with every Space in the Herdr window: its name, folder and machine, its tabs in order with their names, and each tab's panes as they're split. For each pane it keeps the folder its shell was in and, when Claude was running there, the session id and the session's folder.
+A backup is a JSON file with every Space in the Herdr window: its name, folder and machine, its tabs in order with their names, and each tab's panes as they're split. For each pane it keeps:
 
-It doesn't hold pane sizes, pane names, the screen contents, or the sessions' transcripts. The transcripts stay where Claude Code keeps them; a backup is only useful while they exist.
+- the folder its terminal started in;
+- its terminal's address, such as `t1x`, which tells apart panes that started in the same folder;
+- its name, if you gave it one. To name a pane, right-click inside it and choose **Rename** (Shift+right-click if the pane's program takes right-clicks);
+- when Claude was running there, the session id and the session's folder.
+
+It doesn't hold pane sizes, which Herdr doesn't record anywhere a backup can read, the screen contents, which programs other than Claude were running, or the sessions' transcripts. The transcripts stay where Claude Code keeps them; a backup is only useful while they exist.
 
 ### When backups are made
 
-- **Automatically.** When a Claude session starts or resumes, the hook starts a snapshot in the background, at most once every `snapshotMinutes` (5 by default). It doesn't wait for the snapshot, so Claude isn't held up. A snapshot that would equal the newest one isn't written again.
+- **Automatically**, in the background, at most once every `snapshotMinutes` (5 by default), when:
+  - a Claude session starts or resumes;
+  - a pane's shell starts: a new tab, a new split, or a recovered pane. Shells that Claude starts for its own commands don't count;
+  - you end a Claude session with `/exit`, Ctrl+D or by logging out, so the backup knows the pane is now a shell.
+
+  A session ended by stopping herdr-core doesn't start one: while herdr-core stops, terminals are ending, and a snapshot then could record panes as shells that still had sessions. Nothing waits for a snapshot, so neither Claude nor your shell is held up. A change made within `snapshotMinutes` of the last snapshot is saved by the next one after that. A snapshot that would equal the newest one isn't written again. After a herdr-core restart, every pane's shell starts at once; a lock file in the backups folder lets only one of them start the snapshot.
 - **When you ask.** Run the export yourself, for example before a risky change:
 
   ```powershell
@@ -136,10 +156,19 @@ pwsh -NoProfile -File ~/.claude/hooks/hc-claude-resume/hc-claude-backup.ps1 -Imp
 For each Space in the backup, the preview says what it would do, and how many of the Space's sessions are already running:
 
 - **create**: no open Space has the same name, folder and machine, so the Space is created with all its tabs and panes.
-- **fill**: the Space is open, but something is missing. A missing tab is created whole. A missing session gets a new pane on the right of its tab. Plain shells aren't added to an open tab, since they hold nothing to restore.
+- **fill**: the Space is open, but something is missing. A missing tab is created whole and moved back to its place among the Space's tabs. In a tab that's open, only the panes it lost come back (see below).
 - **skip**: the Space is open and nothing is missing.
 
-Then run the same command without `-WhatIf` to do it. New Spaces and tabs are created without switching your view to them. Each new pane changes to its folder, and a pane with a session runs `claude --resume <id>` in the session's folder.
+Then run the same command without `-WhatIf` to do it. New Spaces and tabs are created without switching your view to them. Each new pane changes to its folder and gets its name back, and a pane with a session runs `claude --resume <id>` in the session's folder.
+
+In a tab that's open, the panes are matched one by one, so a pane that's still there is never added twice:
+
+- **A pane with a conversation** (a session with a transcript, or any remote session) comes back if no live terminal carries its session.
+- **A pane without one** (a shell, or a Claude pane with nothing typed yet) is matched to the tab's other panes: first by its terminal, then by its name, then by its folder, then by order. Only the ones left over come back, a Claude pane as a new Claude session and a shell as a shell.
+- **Placement:** a restored pane goes beside its old neighbor, split the same way: right of it in a row, below it in a column, swapped to come first if it came first before. With no neighbor left in its row or column, it goes at the right of the tab. Herdr gives it its default size.
+- **Names:** a pane that's still there but has no name gets its old name back. A pane you've renamed since keeps the name you gave it.
+
+The preview lists each pane it would add and where, for example `add shell 'logs' in <folder>, right of <folder>`. Running the import again after it's done adds nothing.
 
 A session counts as running when any live terminal carries it in its labels. That includes a recovered pane still waiting at the `ask` prompt, so an import never starts a second copy of a session the automatic resume is handling. The running sessions are checked again just before each Space's panes are started.
 
@@ -150,7 +179,7 @@ A restore brings back everything the backup holds, including sessions you ended 
 Things to know:
 
 - **The Herdr window must be open.** The import creates Spaces, tabs and panes through `herdr-app`. If it isn't running, the import stops and says so.
-- **A session whose transcript is gone** comes back as a plain shell in its folder, and the import says why.
+- **A session whose transcript is gone** comes back as a new Claude session in its folder, since Claude was running there but has nothing to resume.
 - **Remote Spaces** are created on their machine. Sessions on a remote machine are only in a backup if something labeled them there, and this tool doesn't install a hook on remote machines yet. When a remote pane does carry a session, the import resumes it if the new pane's shell is `bash`, `zsh` or `sh`; otherwise the pane is left as a shell.
 
 ## Settings
@@ -160,7 +189,7 @@ The settings are kept in `config.json` in `~/.claude/hooks/hc-claude-resume/`. C
 | Key | Default | Range | Installer flag | What it does |
 |---|---|---|---|---|
 | `mode` | `ask` | `off`, `ask`, `all` | `-Mode` | What a recovered pane does with its session (see [Resume modes](#resume-modes)). |
-| `snapshotMinutes` | `5` | 0 to 1440 | `-SnapshotMinutes` | How often, at most, the hook takes an automatic snapshot. `0` turns automatic snapshots off. |
+| `snapshotMinutes` | `5` | 0 to 1440 | `-SnapshotMinutes` | How often, at most, an automatic snapshot is taken. `0` turns automatic snapshots off. |
 | `keepSnapshots` | `10` | 1 to 1000 | `-KeepSnapshots` | How many of the newest automatic snapshots are kept. |
 | `keepDailySnapshots` | `7` | 0 to 365 | `-KeepDailySnapshots` | For how many days the last snapshot of each day is also kept. |
 
@@ -197,7 +226,7 @@ herdr-core names each terminal by an address such as `t25`, which the Herdr app 
 
 ## Troubleshooting
 
-The hook appends one line per decision to `hook.log` next to the installed hook, in `~/.claude/hooks/hc-claude-resume/`. It keeps the last 200 lines. Each line names the terminal and says whether the session was labeled, skipped (and why) or cleared, and whether a snapshot was started. Automatic snapshots add lines marked `[backup]`.
+The hook appends one line per decision to `hook.log` next to the installed hook, in `~/.claude/hooks/hc-claude-resume/`. It keeps the last 200 lines. Each line names the terminal and says whether the session was labeled, skipped (and why) or cleared, and whether a snapshot was started. Automatic snapshots add lines marked `[backup]`. Snapshots started by a pane's shell aren't logged when they start, only when they write something.
 
 The hook always exits successfully and prints nothing, so it can't block or change a Claude session. If the profile step fails, it prints one line starting with `hc-claude-resume:` and leaves the shell working.
 
@@ -213,4 +242,4 @@ The script needs `hc` on `PATH` and a running herdr-core. It creates and removes
 pwsh -NoProfile -File scratch/test_hc_claude_backup.ps1
 ```
 
-The backup checks use synthetic layouts, labels and transcripts in a temp folder. They also need the Herdr window open: they import a small backup into a throwaway Space named `hcb-test-<id>`, created without switching your view, and close it again. They create and remove a throwaway terminal named `hcb-hook-test`, and run the installer only against a temp home.
+The backup checks use synthetic layouts, labels and transcripts in a temp folder. They also need the Herdr window open: they import small backups into throwaway Spaces named `hcb-test-<id>`, created without switching your view, close a pane and a tab in one to restore them, and close each Space again. Closed Spaces show up in Herdr's recently closed list. They create and remove a throwaway terminal named `hcb-hook-test`, and run the installer only against a temp home.

@@ -176,7 +176,7 @@ None at this time.
 ### Docs
 
 #### [MODIFY] `README.md`
-- [ ] **TASK-16:** Update "Backup and restore", "What gets resumed" and "Resume modes":
+- [x] **TASK-16:** Update "Backup and restore", "What gets resumed" and "Resume modes":
   - how panes in open tabs are matched and placed, and that sizes aren't kept;
   - the fresh-Claude fallback and its prompt;
   - tab order and pane names, with how to name a pane (right-click it, then Rename);

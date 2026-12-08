@@ -3,8 +3,8 @@
     Installs hc-claude-resume: the Claude Code hook, the PowerShell profile step and the backup script.
 
 .DESCRIPTION
-    - Copies hc-claude-session.ps1, hc-claude-resume.ps1 and hc-claude-backup.ps1 to
-      the install folder.
+    - Copies hc-claude-session.ps1, hc-claude-resume.ps1, hc-claude-backup.ps1 and
+      hc-claude-snapshot.ps1 to the install folder.
     - Backs up Claude Code's settings.json, then adds a SessionStart and a SessionEnd
       hook that run the installed hc-claude-session.ps1.
     - Adds a marked block to the PowerShell profile that dot-sources the installed
@@ -77,7 +77,7 @@ $script:ProfileBegin = '# >>> hc-claude-resume >>>'
 $script:ProfileEnd = '# <<< hc-claude-resume <<<'
 $script:HookEvents = @('SessionStart', 'SessionEnd')
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$script:Scripts = @('hc-claude-session.ps1', 'hc-claude-resume.ps1', 'hc-claude-backup.ps1')
+$script:Scripts = @('hc-claude-session.ps1', 'hc-claude-resume.ps1', 'hc-claude-backup.ps1', 'hc-claude-snapshot.ps1')
 # config.json's keys, with their defaults and allowed ranges. The resume and backup
 # scripts apply the same defaults and ranges when they read the file.
 $script:ConfigDefaults = [ordered]@{ mode = 'ask'; snapshotMinutes = 5; keepSnapshots = 10; keepDailySnapshots = 7 }

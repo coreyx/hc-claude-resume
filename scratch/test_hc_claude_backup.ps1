@@ -668,7 +668,7 @@ try {
     $configText = { (& $readConfig).GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)=$($_.Value)" } | Join-String -Separator ',' }
 
     $output = & $install @()
-    Assert-Check 'installer: the backup script is copied' (Test-Path -LiteralPath (Join-Path $installDir 'hc-claude-backup.ps1'))
+    Assert-Check 'installer: the backup and snapshot scripts are copied' ((Test-Path -LiteralPath (Join-Path $installDir 'hc-claude-backup.ps1')) -and (Test-Path -LiteralPath (Join-Path $installDir 'hc-claude-snapshot.ps1')))
     Assert-Check 'installer: a fresh install writes ask and the three defaults' ((& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=10,mode=ask,snapshotMinutes=5') "(got $(& $configText))"
     Assert-Check 'installer: it reports the snapshot settings and where backups go' ($output -match 'every 5 minute' -and $output -match 'newest 10' -and $output -match 'for 7 day' -and $output.Contains($userBackups))
 

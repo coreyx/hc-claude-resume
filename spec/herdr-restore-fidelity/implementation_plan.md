@@ -156,7 +156,7 @@ None at this time.
 ### Installer
 
 #### [MODIFY] `install.ps1`
-- [ ] **TASK-13:** Copy `hc-claude-snapshot.ps1` with the other scripts, and add it to the help text's list.
+- [x] **TASK-13:** Copy `hc-claude-snapshot.ps1` with the other scripts, and add it to the help text's list.
 
 ### Tests
 

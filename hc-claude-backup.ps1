@@ -546,7 +546,7 @@ function Get-HcOpenTabBlocks {
 
 .OUTPUTS
     A hashtable with Kind ('resume' | 'new' | 'shell' | 'remote-resume' | 'remote-shell'),
-    Session, Folder (where the shell should be) and Note.
+    Session, Folder (where the shell should be), Name (the pane's name, or '') and Note.
 #>
 function Get-HcPaneAction {
     param(
@@ -555,7 +555,8 @@ function Get-HcPaneAction {
         [Parameter(Mandatory)][hashtable]$Present,
         [Parameter(Mandatory)][string]$ProjectsRoot
     )
-    $action = @{ Kind = if ($Machine) { 'remote-shell' } else { 'shell' }; Session = $null; Folder = [string]$Pane.folder; Note = '' }
+    $name = if ($Pane.PSObject.Properties['name']) { [string]$Pane.name } elseif ($Pane -is [System.Collections.IDictionary] -and $Pane.Contains('name')) { [string]$Pane['name'] } else { '' }
+    $action = @{ Kind = if ($Machine) { 'remote-shell' } else { 'shell' }; Session = $null; Folder = [string]$Pane.folder; Name = $name; Note = '' }
     $session = [string]$Pane.session
     if (-not $session) { return $action }
     if ($Present.ContainsKey($session)) {
@@ -650,6 +651,9 @@ function Get-HcBackupPaneSlots {
                 ('right' | 'down'), Before (bool) and AnchorFolder (the neighbor's
                 folder, for the plan's lines).
       Matched - one entry per matched pane: Backup and Open (Id, Title, Terminal, Cwd, Session).
+      Renames - matched open panes with no name whose backed-up pane has one: Pane (the
+                open pane id), Name and Folder. A pane named differently since keeps
+                its name.
 #>
 function Get-HcTabRestorePlan {
     param(
@@ -754,7 +758,11 @@ function Get-HcTabRestorePlan {
     }
 
     $matched = @(foreach ($i in ($matchedTo.Keys | Sort-Object)) { @{ Backup = $slots[$i].Pane; Open = $matchedTo[$i] } })
-    return @{ Restore = $restore; Matched = $matched }
+    $renames = @(foreach ($pair in $matched) {
+        $name = if ($pair.Backup.PSObject.Properties['name']) { [string]$pair.Backup.name } else { '' }
+        if ($name -and -not $pair.Open.Title) { @{ Pane = $pair.Open.Id; Name = $name; Folder = $pair.Open.Cwd } }
+    })
+    return @{ Restore = $restore; Matched = $matched; Renames = $renames }
 }
 
 <#
@@ -787,8 +795,8 @@ function Get-HcTabRestorePlan {
 
 .OUTPUTS
     One hashtable per Space: Action, Space, OpenSpace, Present, Missing, Tabs (tabs to
-    create, each with Tab and Panes), Fills (each with OpenTab, and Restore and
-    Matched from Get-HcTabRestorePlan) and, for an open Space, Order (every backed-up
+    create, each with Tab and Panes), Fills (each with OpenTab, and Restore, Matched
+    and Renames from Get-HcTabRestorePlan) and, for an open Space, Order (every backed-up
     tab in order, each with OpenTab or Create, the Tabs entry that creates it).
 #>
 function Get-HcClaudeImportPlan {
@@ -851,7 +859,9 @@ function Get-HcClaudeImportPlan {
 
             if ($target) {
                 $tabPlan = Get-HcTabRestorePlan -BackupTab $tab -OpenTab $target -Live $Live -Present $present -Machine $machine -ProjectsRoot $ProjectsRoot
-                if ($tabPlan.Restore.Count -gt 0) { $entry.Fills.Add(@{ OpenTab = $target; Restore = $tabPlan.Restore; Matched = $tabPlan.Matched }) }
+                if ($tabPlan.Restore.Count -gt 0 -or $tabPlan.Renames.Count -gt 0) {
+                    $entry.Fills.Add(@{ OpenTab = $target; Restore = $tabPlan.Restore; Matched = $tabPlan.Matched; Renames = $tabPlan.Renames })
+                }
                 $entry.Order.Add(@{ OpenTab = $target; Create = $null })
             } else {
                 $created = @{ Tab = $tab; Panes = @($panes | ForEach-Object { & $paneAction $_ }) }
@@ -870,12 +880,13 @@ function Get-HcClaudeImportPlan {
 #>
 function Format-HcPaneAction {
     param([Parameter(Mandatory)][hashtable]$Action)
+    $named = if ($Action.Name) { " '$($Action.Name)'" } else { '' }
     $line = switch ($Action.Kind) {
-        'resume' { "resume $($Action.Session.Substring(0, 8)) in $($Action.Folder)" }
-        'new' { "new Claude session in $($Action.Folder) (session $($Action.Session.Substring(0, 8)) had no conversation to resume)" }
-        'remote-resume' { "resume $($Action.Session.Substring(0, 8)) in $($Action.Folder) (remote, if its shell is bash, zsh or sh)" }
-        'remote-shell' { "remote shell in $($Action.Folder)" }
-        default { "shell in $($Action.Folder)" }
+        'resume' { "resume $($Action.Session.Substring(0, 8))$named in $($Action.Folder)" }
+        'new' { "new Claude session$named in $($Action.Folder) (session $($Action.Session.Substring(0, 8)) had no conversation to resume)" }
+        'remote-resume' { "resume $($Action.Session.Substring(0, 8))$named in $($Action.Folder) (remote, if its shell is bash, zsh or sh)" }
+        'remote-shell' { "remote shell$named in $($Action.Folder)" }
+        default { "shell$named in $($Action.Folder)" }
     }
     if ($Action.Note) { $line += " ($($Action.Note))" }
     return $line
@@ -917,7 +928,9 @@ function Format-HcClaudeImportPlan {
                 $resumes = @($fillPanes | Where-Object { $_.Kind -like '*resume' }).Count
                 $news = @($fillPanes | Where-Object { $_.Kind -eq 'new' }).Count
                 $newText = if ($news -gt 0) { ", start $news new session(s)" } else { '' }
-                "Space $(& $label $space.name) in ${where}: open, $($entry.Present) of $total sessions running; add $($entry.Tabs.Count) tab(s), resume $resumes session(s)$newText in open tabs"
+                $renames = @($entry.Fills | ForEach-Object { $_.Renames }).Count
+                $renameText = if ($renames -gt 0) { ", name $renames pane(s)" } else { '' }
+                "Space $(& $label $space.name) in ${where}: open, $($entry.Present) of $total sessions running; add $($entry.Tabs.Count) tab(s), resume $resumes session(s)$newText$renameText in open tabs"
             }
         }
         foreach ($tab in $entry.Tabs) {
@@ -925,8 +938,9 @@ function Format-HcClaudeImportPlan {
             foreach ($pane in $tab.Panes) { "    $(Format-HcPaneAction -Action $pane)" }
         }
         foreach ($fill in $entry.Fills) {
-            "  open tab $(& $label $fill.OpenTab.name): add panes"
-            foreach ($pane in $fill.Restore) { "    $(Format-HcPaneAction -Action $pane.Action), $(Format-HcPanePlacement -Entry $pane)" }
+            "  open tab $(& $label $fill.OpenTab.name):"
+            foreach ($pane in $fill.Restore) { "    add $(Format-HcPaneAction -Action $pane.Action), $(Format-HcPanePlacement -Entry $pane)" }
+            foreach ($rename in $fill.Renames) { "    name the pane in $($rename.Folder) '$($rename.Name)'" }
         }
     }
 }
@@ -1056,6 +1070,24 @@ function New-HcTabPanes {
     }
     for ($i = 0; $i -lt $children.Count; $i++) {
         New-HcTabPanes -Node $children[$i] -Pane $slots[$i].Pane -Terminal $slots[$i].Terminal
+    }
+}
+
+<#
+.SYNOPSIS
+    Gives a pane its backed-up name with pane.rename.
+.OUTPUTS
+    $null when it worked, otherwise a line for the summary. A failed rename never stops the import.
+#>
+function Set-HcPaneName {
+    param([Parameter(Mandatory)][string]$Pane, [string]$Name)
+    # pane.rename with no name asks the person for one, so it's never sent without one.
+    if (-not $Name) { return $null }
+    try {
+        $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'pane.rename', '--pane', $Pane, '--name', $Name)
+        return $null
+    } catch {
+        return "couldn't name pane $Pane '$Name': $($_.Exception.Message)"
     }
 }
 
@@ -1322,7 +1354,11 @@ function Import-HcClaudeBackup {
             }
             $tab.Terminal = $terminal
             $built = @(New-HcTabPanes -Node $tab.Tab.root -Pane (Get-HcPaneForTerminal -Terminal $terminal) -Terminal $terminal)
-            for ($i = 0; $i -lt $built.Count; $i++) { $panes.Add(@{ Terminal = $built[$i].Terminal; Action = $tab.Panes[$i] }) }
+            for ($i = 0; $i -lt $built.Count; $i++) {
+                $problem = Set-HcPaneName -Pane $built[$i].Pane -Name $tab.Panes[$i].Name
+                if ($problem) { $lines.Add("  $problem") }
+                $panes.Add(@{ Terminal = $built[$i].Terminal; Action = $tab.Panes[$i] })
+            }
         }
         # tab.new adds a tab last; in an open Space, move each back to its place.
         if ($entry.Action -eq 'fill' -and $tabs.Count -gt 0) {
@@ -1335,7 +1371,15 @@ function Import-HcClaudeBackup {
         foreach ($fill in $entry.Fills) {
             $placed = New-HcRestoredPanes -Restore @($fill.Restore)
             foreach ($problem in $placed.Problems) { $lines.Add("  $problem") }
-            foreach ($pane in $placed.Panes) { $panes.Add(@{ Terminal = $pane.Terminal; Action = $pane.Entry.Action }) }
+            foreach ($pane in $placed.Panes) {
+                $problem = Set-HcPaneName -Pane $pane.Pane -Name $pane.Entry.Action.Name
+                if ($problem) { $lines.Add("  $problem") }
+                $panes.Add(@{ Terminal = $pane.Terminal; Action = $pane.Entry.Action })
+            }
+            foreach ($rename in $fill.Renames) {
+                $problem = Set-HcPaneName -Pane $rename.Pane -Name $rename.Name
+                $lines.Add($(if ($problem) { "  $problem" } else { "  named the pane in $($rename.Folder) '$($rename.Name)'" }))
+            }
         }
 
         # Read the running sessions again just before starting any, so one the automatic

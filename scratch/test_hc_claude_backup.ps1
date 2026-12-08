@@ -254,10 +254,10 @@ try {
         ConvertFrom-TestJson (@{ spaces = @($Spaces) } | ConvertTo-Json -Depth 20)
     }
     $openAlpha = {
-        param([string[]]$Terminals, [string[]]$TabNames = @('work'))
+        param([string[]]$Terminals, [string[]]$TabNames = @('work'), [hashtable]$Titles = @{})
         $tabs = foreach ($name in $TabNames) {
             @{ id = "tb-$name"; name = $name; root = @{ id = "tb-$name"; type = 'row'; children = @(
-                foreach ($t in $Terminals) { @{ id = "p-$t"; type = 'block'; content = @{ terminal = $t } } }
+                foreach ($t in $Terminals) { @{ id = "p-$t"; type = 'block'; title = [string]$Titles[$t]; content = @{ terminal = $t } } }
             ) } }
         }
         @{ id = 'sp-open'; name = 'alpha'; folder = ($folderA + '\'); tabs = @($tabs) }
@@ -276,9 +276,12 @@ try {
 
     # alpha is open with both tabs, and every session in it is running.
     $live = @{ 't1' = (& $liveRecord $idA); 't2' = (& $liveRecord $idMoved); 't7' = (& $liveRecord $idNotes); 't8' = (& $liveRecord $idGone) }
-    $open = & $openLayout @((& $openAlpha @('t1', 't2', 't7', 't8') @('work', 'notes')))
+    $open = & $openLayout @((& $openAlpha @('t1', 't2', 't7', 't8') @('work', 'notes') @{ 't2' = 'notes' }))
     $result = & $plan $open $live
     Assert-Check 'plan: an open Space with everything running is skipped (folder case and trailing slash ignored)' ($result[0].Action -eq 'skip' -and $result[0].Present -eq 4 -and $result[0].Missing -eq 0)
+    $open = & $openLayout @((& $openAlpha @('t1', 't2', 't7', 't8') @('work', 'notes')))
+    $result = & $plan $open $live
+    Assert-Check 'plan: an open Space whose only loss is a pane name is filled, to name the pane' ($result[0].Action -eq 'fill' -and @($result[0].Fills | ForEach-Object { $_.Renames }).Count -eq 1 -and @($result[0].Fills | ForEach-Object { $_.Restore }).Count -eq 0)
     Assert-Check 'plan: the other Spaces are still created' ($result[1].Action -eq 'create' -and $result[2].Action -eq 'create')
 
     # alpha is open with only its first tab, and only one of that tab's sessions running.
@@ -368,6 +371,11 @@ try {
     $pairs = @($result.Matched | ForEach-Object { "$([string]$_.Backup.folder)=$($_.Open.Terminal)" }) -join ','
     Assert-Check 'tab plan: a shape pane is matched by name ahead of folder' ($result.Restore.Count -eq 0 -and $pairs -eq "$folderA=t2nd,$folderB=t1st") "(pairs $pairs)"
 
+    $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $shellPane $folderA 'logs'), (& $shellPane $folderB 'build'), (& $shellPane $folderC 'gone')) }) (& $openTab @(@{ T = 'tna'; Title = '' }, @{ T = 'tnb'; Title = 'mine' })) @{ 'tna' = (& $liveAt $folderA); 'tnb' = (& $liveAt $folderB) }
+    $renames = @($result.Renames | ForEach-Object { "$($_.Pane)=$($_.Name)" }) -join ','
+    Assert-Check 'names: a matched pane with no name gets the backed-up one, a renamed one keeps its own' ($renames -eq 'p-tna=logs') "(renames $renames)"
+    Assert-Check 'names: a restored pane carries its name, and its plan line shows it' ($result.Restore.Count -eq 1 -and $result.Restore[0].Action.Name -eq 'gone' -and (Format-HcPaneAction -Action $result.Restore[0].Action) -eq "shell 'gone' in $folderC")
+
     Write-Host '# Read-HcClaudeBackup'
     $badFile = Join-Path $work 'bad.json'
     foreach ($bad in @(@{ Name = 'another format'; Json = '{ "format": "other", "version": 1 }' }, @{ Name = 'a newer version'; Json = '{ "format": "hc-claude-backup", "version": 2 }' }, @{ Name = 'not JSON'; Json = '{ nope' })) {
@@ -428,6 +436,25 @@ try {
     }
     Assert-Check 'placement: each pane is split from its anchor, a created one included' (($calls -join ',') -eq 'split right>p-open,split down>n1,split right>p-first,swap n3<>p-first,split down>p-stuck,swap n5<>p-stuck') "(calls $($calls -join ','))"
     Assert-Check 'placement: a failed swap is reported, and the pane is kept' ($placed.Panes.Count -eq 4 -and $placed.Problems.Count -eq 1 -and $placed.Problems[0] -like '*swap refused*')
+
+    Write-Host '# Set-HcPaneName'
+    $renameCalls = [System.Collections.Generic.List[string]]::new()
+    $script:InvokeHerdrApp = {
+        param([string[]]$Arguments)
+        $global:LASTEXITCODE = 0
+        $renameCalls.Add(($Arguments -join ' '))
+        if ($Arguments[3] -eq 'p-bad') { return '{ "error": "no such pane" }' }
+        '{ "ok": true }'
+    }
+    try {
+        $problem = Set-HcPaneName -Pane 'p-1' -Name 'logs'
+        $none = Set-HcPaneName -Pane 'p-2' -Name ''
+        $bad = Set-HcPaneName -Pane 'p-bad' -Name 'x'
+    } finally {
+        $script:InvokeHerdrApp = $savedRunner
+    }
+    Assert-Check 'names: a pane is named with pane.rename, and an empty name sends nothing' (-not $problem -and -not $none -and $renameCalls[0] -eq 'do pane.rename --pane p-1 --name logs' -and $renameCalls.Count -eq 2) "(calls $($renameCalls -join ' | '))"
+    Assert-Check 'names: a failed rename is reported, not thrown' ($bad -like "*couldn't name pane p-bad*no such pane*")
 
     Write-Host '# Move-HcRestoredTabs'
     # A stand-in herdr-app: ls shows the Space's tabs in the given order, tab.move is recorded.

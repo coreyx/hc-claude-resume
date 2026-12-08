@@ -147,7 +147,7 @@ None at this time.
   - In `ConvertTo-HcBackupNode`, write a block's non-empty `title` as the pane's `name`.
   - Leave `name` out when the pane has none, so a backup without names keeps today's shape.
   - Names count in `Get-HcBackupFingerprint`, so renaming a pane makes the next automatic snapshot a change.
-- [ ] **TASK-12:** Restore pane names.
+- [x] **TASK-12:** Restore pane names.
   - After a pane is created, whether in a new Space, a new tab or a fill, run `pane.rename --pane <id> --name <name>` if the backup pane has a name.
   - For a matched open pane with an empty `title`, set the backup's name. A pane that already has a different name is left alone.
   - The plan lines show names, e.g. `shell 'logs' in <folder>`.

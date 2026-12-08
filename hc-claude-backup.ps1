@@ -160,7 +160,10 @@ function Get-HcSpaceMachine {
 
 .DESCRIPTION
     Containers keep their type and children. A block that shows a terminal becomes a
-    pane: its folder and, when its terminal records one, its Claude session. Blocks
+    pane: its folder, its name (the block's title, set with Rename in the pane's
+    right-click menu; left out when the pane has none) and, when its terminal records
+    one, its Claude session. Names are part of the backup's content, so renaming a pane
+    makes the next automatic snapshot count as a change. Blocks
     that show something else, such as a mod, are dropped, and so is a container left
     empty. Layout ids and terminal addresses are not kept: they mean nothing after a
     restore.
@@ -181,6 +184,8 @@ function ConvertTo-HcBackupNode {
         if (-not ($Node.content -and $Node.content.terminal)) { return $null }
         $record = $Terminals[[string]$Node.content.terminal]
         $pane = [ordered]@{ type = 'pane'; folder = $SpaceFolder; session = $null; sessionFolder = $null }
+        $title = if ($Node.PSObject.Properties['title']) { [string]$Node.title } else { '' }
+        if ($title) { $pane.Insert(1, 'name', $title) }
         if (-not $record) { return $pane }
         if (-not [string]::IsNullOrEmpty([string]$record.cwd)) { $pane.folder = [string]$record.cwd }
 

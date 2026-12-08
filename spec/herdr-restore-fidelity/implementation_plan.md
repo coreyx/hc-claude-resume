@@ -143,7 +143,7 @@ None at this time.
 ### Pane names
 
 #### [MODIFY] `hc-claude-backup.ps1`
-- [ ] **TASK-11:** Save pane names.
+- [x] **TASK-11:** Save pane names.
   - In `ConvertTo-HcBackupNode`, write a block's non-empty `title` as the pane's `name`.
   - Leave `name` out when the pane has none, so a backup without names keeps today's shape.
   - Names count in `Get-HcBackupFingerprint`, so renaming a pane makes the next automatic snapshot a change.

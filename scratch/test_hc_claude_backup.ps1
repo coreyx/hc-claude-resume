@@ -73,7 +73,7 @@ try {
                 @{ id = 'tb1'; name = 'work'; root = @{ id = 'tb1'; type = 'row'; children = @(
                     @{ id = 'p1'; type = 'block'; content = @{ terminal = 't1' } }
                     @{ id = 'c1'; type = 'column'; children = @(
-                        @{ id = 'p2'; type = 'block'; content = @{ terminal = 't2' } }
+                        @{ id = 'p2'; type = 'block'; title = 'notes'; content = @{ terminal = 't2' } }
                         @{ id = 'p3'; type = 'block'; content = @{ terminal = 'tgone' } }
                         @{ id = 'p4'; type = 'block'; content = @{ mod = 'board' } }
                     ) }
@@ -113,6 +113,10 @@ try {
     Assert-Check 'backup: a remote session uses claude.cwd' ($remotePane.session -eq $idRemote -and $remotePane.sessionFolder -eq '/srv/app' -and $remotePane.folder -eq '/srv/app/api')
     $plainPane = @(Get-HcBackupPanes -Node $spaces[1].tabs[0].root)[0]
     Assert-Check 'backup: a pane with no session is a shell in its folder' ($null -eq $plainPane.session -and $plainPane.folder -eq $folderB)
+    Assert-Check 'backup: a named pane keeps its name, and an unnamed one has no name' ($panes[1].name -eq 'notes' -and -not $panes[0].Contains('name') -and -not $panes[2].Contains('name'))
+    $renamed = ($backup | ConvertTo-Json -Depth 50) | ConvertFrom-Json
+    $renamed.spaces[0].tabs[0].root.children[1].children[0].name = 'renamed'
+    Assert-Check 'backup: renaming a pane changes the fingerprint' ((Get-HcBackupFingerprint -Backup $renamed) -ne (Get-HcBackupFingerprint -Backup $backup))
     $text = $backup | ConvertTo-Json -Depth 30
     Assert-Check 'backup: no layout ids or terminal addresses are kept' (-not ($text -match '"(sp1|tb1|p1|c1|t1|t2|box/t1)"'))
 

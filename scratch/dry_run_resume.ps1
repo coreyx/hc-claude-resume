@@ -5,8 +5,9 @@
 .DESCRIPTION
     Manual check for hc-claude-resume. It prints the installed resume mode, then, for
     each live herdr-core terminal that has a claude.session label, the decision a
-    recovery would make under that mode (ask, resume, skip or clear) and the folder
-    the session would come back in. It only reads: no labels are changed, no prompt
+    recovery would make under that mode (ask, resume, skip or clear, with "new
+    session" when the session has no conversation and a new one would start) and
+    the folder the session would come back in. It only reads: no labels are changed, no prompt
     is shown and no Claude is started.
 
     Run with `pwsh -NoProfile -File scratch/dry_run_resume.ps1`. Running it as its own
@@ -27,5 +28,7 @@ foreach ($address in ($terminals | ForEach-Object { $_.'address' })) {
     $terminal = hc get $address --json | ConvertFrom-Json
     if (-not $terminal.labels.'claude.session') { continue }
     $decision = Get-HcClaudeResumeDecision -Terminal $terminal -ProcessId $terminal.pid -Environment @{} -ProjectsRoot $projectsRoot -Mode $modeSetting.Mode
-    '{0,-5} {1,-7} {2,-24} {3}' -f $address, $decision.Action, $decision.Reason, $decision.Cwd
+    # A Fresh decision starts a new session rather than resuming the recorded one.
+    $action = if ($decision.Fresh) { "$($decision.Action) (new session)" } else { $decision.Action }
+    '{0,-5} {1,-7} {2,-24} {3}' -f $address, $action, $decision.Reason, $decision.Cwd
 }

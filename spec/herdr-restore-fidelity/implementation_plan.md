@@ -92,7 +92,7 @@ None at this time.
   - Use the `resume` action in `all` mode and `ask` in `ask` mode, with `Cwd` = `claude.cwd`.
   - If `claude.cwd` is empty or doesn't exist, still `clear`, with the reason.
   - Add `Fresh = $false` to every other decision.
-- [ ] **TASK-6:** Act on `Fresh` in `Read-HcClaudeResumeAnswer` and `Invoke-HcClaudeResume`.
+- [x] **TASK-6:** Act on `Fresh` in `Read-HcClaudeResumeAnswer` and `Invoke-HcClaudeResume`.
   - **Prompt:** `Start a new Claude session in <folder>? (session <8 chars> had no conversation to resume) [Y/n]`.
   - **Yes, or `all` mode:** print `Starting a new Claude session in <folder> (herdr-core recovery, resume mode: <mode>); session <8 chars> had no conversation to resume.`, then `Set-Location` and run `claude` with no `--resume`. The new session's `SessionStart` relabels the pane.
   - **No:** clear the record and print that a shell was left.

@@ -358,8 +358,9 @@ function Format-HcClaudeAge {
     Asks whether to resume the session an 'ask' decision offers, and waits for the answer.
 
 .DESCRIPTION
-    Shows `Resume Claude session <id> in <folder>? (last active <age>) [Y/n]` and
-    reads single keys until one answers. Enter, y or Y mean yes; n, N, Esc and Ctrl+C
+    Shows `Resume Claude session <id> in <folder>? (last active <age>) [Y/n]`, or
+    for a Fresh decision `Start a new Claude session in <folder>? (session <id> had
+    no conversation to resume) [Y/n]`, and reads single keys until one answers. Enter, y or Y mean yes; n, N, Esc and Ctrl+C
     mean no; anything else is ignored. There is no timeout: a pane nobody has looked
     at yet waits until someone does, which is the point of asking.
 
@@ -380,12 +381,16 @@ function Read-HcClaudeResumeAnswer {
         @([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-noni' }).Count -gt 0
     if ([Console]::IsInputRedirected -or $nonInteractive) { return $null }
 
-    $age = ''
-    if ($Decision.Transcript -and (Test-Path -LiteralPath $Decision.Transcript -PathType Leaf)) {
-        $age = " (last active $(Format-HcClaudeAge -Time (Get-Item -LiteralPath $Decision.Transcript).LastWriteTime))"
-    }
     $short = $Decision.SessionId.Substring(0, 8)
-    Write-Host -NoNewline "Resume Claude session $short in $($Decision.Cwd)?$age [Y/n] "
+    if ($Decision.Fresh) {
+        Write-Host -NoNewline "Start a new Claude session in $($Decision.Cwd)? (session $short had no conversation to resume) [Y/n] "
+    } else {
+        $age = ''
+        if ($Decision.Transcript -and (Test-Path -LiteralPath $Decision.Transcript -PathType Leaf)) {
+            $age = " (last active $(Format-HcClaudeAge -Time (Get-Item -LiteralPath $Decision.Transcript).LastWriteTime))"
+        }
+        Write-Host -NoNewline "Resume Claude session $short in $($Decision.Cwd)?$age [Y/n] "
+    }
 
     $savedCtrlC = [Console]::TreatControlCAsInput
     [Console]::TreatControlCAsInput = $true
@@ -458,6 +463,9 @@ function Start-HcPaneSnapshot {
     In 'ask' mode, answering no clears the record, so the next recovery doesn't ask
     about the same session again; the session can still be resumed by hand. When
     nobody can answer, the record is kept for a later recovery.
+
+    A Fresh decision starts `claude` with no --resume in the session's folder. The
+    new session's SessionStart hook then records it on the pane in place of the old one.
 #>
 function Invoke-HcClaudeResume {
     if ([string]::IsNullOrWhiteSpace($env:HC_TERMINAL_ID)) { return }
@@ -489,9 +497,15 @@ function Invoke-HcClaudeResume {
 
         $resume = {
             $short = $decision.SessionId.Substring(0, 8)
-            Write-Host "${dim}Resuming Claude session $short in $($decision.Cwd) (herdr-core recovery, resume mode: $mode).${reset}"
-            Set-Location -LiteralPath $decision.Cwd
-            & claude --resume $decision.SessionId
+            if ($decision.Fresh) {
+                Write-Host "${dim}Starting a new Claude session in $($decision.Cwd) (herdr-core recovery, resume mode: $mode); session $short had no conversation to resume.${reset}"
+                Set-Location -LiteralPath $decision.Cwd
+                & claude
+            } else {
+                Write-Host "${dim}Resuming Claude session $short in $($decision.Cwd) (herdr-core recovery, resume mode: $mode).${reset}"
+                Set-Location -LiteralPath $decision.Cwd
+                & claude --resume $decision.SessionId
+            }
         }
         $clearRecord = { & hc label $env:HC_TERMINAL_ID claude.session= claude.cwd= claude.transcript= 2>$null | Out-Null }
 
@@ -501,6 +515,9 @@ function Invoke-HcClaudeResume {
                 $answer = Read-HcClaudeResumeAnswer -Decision $decision
                 if ($answer -eq $true) {
                     & $resume
+                } elseif ($answer -eq $false -and $decision.Fresh) {
+                    & $clearRecord
+                    Write-Host "${dim}hc-claude-resume: no new session started; forgot the session and left a shell.${reset}"
                 } elseif ($answer -eq $false) {
                     & $clearRecord
                     Write-Host "${dim}hc-claude-resume: not resuming; forgot the session. To resume it later: claude --resume $($decision.SessionId)${reset}"

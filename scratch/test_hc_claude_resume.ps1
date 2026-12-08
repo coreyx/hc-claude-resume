@@ -392,6 +392,28 @@ try {
     $screen = Wait-ForScreen -Text 'cleared the recorded session'
     Assert-Check 'resume step clears a malformed record' ($null -ne $screen -and -not (Get-TestLabels).'claude.session')
 
+    # A recorded session with no transcript: a new Claude starts in claude.cwd, with no --resume.
+    hc label $terminalName "claude.session=$idMissing" "claude.cwd=$sessionFolder" | Out-Null
+    hc send $terminalName $rerun | Out-Null
+    $screen = Wait-ForScreen -Text "FAKE-CLAUDE  AT $sessionFolder"
+    Assert-Check 'fresh (all): a new claude starts in the folder, with no --resume' ($null -ne $screen -and -not $screen.Contains('--resume') -and $screen.Contains("Starting a new Claude session in $sessionFolder")) "(screen: $screen)"
+
+    Set-Content -LiteralPath $modeFile -Value '{ "mode": "ask" }'
+    hc label $terminalName "claude.session=$idMissing" "claude.cwd=$sessionFolder" | Out-Null
+    hc send $terminalName $rerun | Out-Null
+    $screen = Wait-ForScreen -Text '[Y/n]'
+    Assert-Check 'fresh (ask): the prompt offers a new session and says why' ($null -ne $screen -and $screen.Contains("Start a new Claude session in ${sessionFolder}? (session 00000000 had no conversation to resume)")) "(screen: $screen)"
+    hc keys $terminalName enter | Out-Null
+    $screen = Wait-ForScreen -Text "FAKE-CLAUDE  AT $sessionFolder"
+    Assert-Check 'fresh (ask): Enter starts it' ($null -ne $screen -and $screen.Contains('resume mode: ask'))
+
+    hc label $terminalName "claude.session=$idMissing" "claude.cwd=$sessionFolder" | Out-Null
+    hc send $terminalName $rerun | Out-Null
+    $null = Wait-ForScreen -Text '[Y/n]'
+    hc keys $terminalName n | Out-Null
+    $screen = Wait-ForScreen -Text 'left a shell'
+    Assert-Check 'fresh (ask): n starts nothing and clears the record' ($null -ne $screen -and -not $screen.Contains('FAKE-CLAUDE') -and -not (Get-TestLabels).'claude.session')
+
     # --- 4. Installer on temp copies ----------------------------------------------
     Write-Host '# install.ps1 on temp files'
     $settingsPath = Join-Path $work 'settings.json'

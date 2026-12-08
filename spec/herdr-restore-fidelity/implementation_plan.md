@@ -80,7 +80,7 @@ None at this time.
   - If the helper script is missing, log it and carry on. The hook still exits 0 with no output.
 
 #### [MODIFY] `hc-claude-resume.ps1`
-- [ ] **TASK-4:** In `Invoke-HcClaudeResume`, start a snapshot for every pane shell, before acting on the decision (a resume blocks the shell until Claude exits).
+- [x] **TASK-4:** In `Invoke-HcClaudeResume`, start a snapshot for every pane shell, before acting on the decision (a resume blocks the shell until Claude exits).
   - Only in Herdr panes, which the existing `HC_TERMINAL_ID` check ensures, and never when `CLAUDECODE` is set.
   - Load `hc-claude-snapshot.ps1` from `$PSScriptRoot`, and skip quietly if it's missing.
   - It prints nothing. Any error is swallowed, so the shell is never affected.

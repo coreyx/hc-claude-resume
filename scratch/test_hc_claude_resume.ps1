@@ -94,7 +94,20 @@ function Remove-TestTerminal {
 
 try {
     New-Item -ItemType Directory -Path $work | Out-Null
-    Copy-Item (Join-Path $repo 'hc-claude-session.ps1'), (Join-Path $repo 'hc-claude-resume.ps1') $work
+    Copy-Item (Join-Path $repo 'hc-claude-session.ps1'), (Join-Path $repo 'hc-claude-resume.ps1'), (Join-Path $repo 'hc-claude-snapshot.ps1') $work
+    # A fake home, so the resume step's snapshots go to a temp backups folder, and a
+    # stand-in backup script that records each start and, like the real one, removes the lock.
+    $fakeHome = Join-Path $work 'home'
+    $fakeBackups = Join-Path $fakeHome '.hc-claude-resume/backups'
+    $snapMarker = Join-Path $work 'snapshot-started.txt'
+    New-Item -ItemType Directory -Path $fakeBackups | Out-Null
+    Set-Content -LiteralPath (Join-Path $work 'hc-claude-backup.ps1') -Value "Remove-Item -LiteralPath '$(Join-Path $fakeBackups '.snapshot.lock')' -ErrorAction SilentlyContinue; Set-Content -LiteralPath '$snapMarker' -Value (`$args -join ' ')"
+    $waitForSnapshot = {
+        param([int]$Seconds = 8)
+        $deadline = (Get-Date).AddSeconds($Seconds)
+        while (-not (Test-Path -LiteralPath $snapMarker) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+        Test-Path -LiteralPath $snapMarker
+    }
 
     # --- 1. Resume decision -------------------------------------------------------
     Write-Host '# Get-HcClaudeResumeDecision'
@@ -243,6 +256,16 @@ try {
     Assert-Check 'decision: ask still clears a malformed id' ((& $decide (& $record (& $labelsFor 'not-a-session')) @{} 'ask').Action -eq 'clear')
     Assert-Check 'decision: ask still clears a session with no transcript' ((& $decide (& $record (& $labelsFor $idMissing)) @{} 'ask').Action -eq 'clear')
 
+    Write-Host '# Start-HcPaneSnapshot'
+    $started = Start-HcPaneSnapshot -ScriptRoot $work -BackupDir $fakeBackups -Environment @{ CLAUDECODE = '1' }
+    Assert-Check 'pane snapshot: a shell started by Claude starts none' (-not $started -and -not (& $waitForSnapshot 2))
+    $started = Start-HcPaneSnapshot -ScriptRoot $work -BackupDir $fakeBackups
+    Assert-Check 'pane snapshot: a pane shell starts one' ($started -and (& $waitForSnapshot) -and (Get-Content -LiteralPath $snapMarker -Raw).Trim() -eq "-Export -Auto -BackupDir $fakeBackups")
+    Remove-Item -LiteralPath $snapMarker
+    $noHelper = Join-Path $work 'no-helper'
+    New-Item -ItemType Directory -Path $noHelper | Out-Null
+    Assert-Check 'pane snapshot: with no helper beside the script, nothing happens' (-not (Start-HcPaneSnapshot -ScriptRoot $noHelper -BackupDir $fakeBackups))
+
     Write-Host '# Get-HcClaudeSessionFolder and ConvertTo-HcClaudeProjectName'
     Assert-Check 'project name replaces every non-alphanumeric character' ((ConvertTo-HcClaudeProjectName -Path 'C:\Users\x\my.repo') -eq 'C--Users-x-my-repo')
     $threw = $false
@@ -309,10 +332,12 @@ try {
     hc label $terminalName "claude.session=$idShellCd" "claude.cwd=$sessionFolder" "claude.transcript=$(Join-Path $work 'stale.jsonl')" | Out-Null
     # A stand-in claude: the step must call it with --resume <id> from the session folder.
     # CLAUDE_CONFIG_DIR points the step at the fake projects folder, never the real one.
-    hc send $terminalName "`$env:CLAUDE_CONFIG_DIR = '$configDir'; function claude { 'FAKE-CLAUDE ' + (`$args -join ' ') + ' AT ' + (Get-Location).Path }; . '$resumeScript'" | Out-Null
+    # HOME is the fake home, so the step's snapshots never touch the real backups folder.
+    hc send $terminalName "Set-Variable -Name HOME -Value '$fakeHome' -Force -Scope Global; `$env:CLAUDE_CONFIG_DIR = '$configDir'; function claude { 'FAKE-CLAUDE ' + (`$args -join ' ') + ' AT ' + (Get-Location).Path }; . '$resumeScript'" | Out-Null
     $screen = Wait-ForScreen -Text "FAKE-CLAUDE --resume $idShellCd AT $movedFolder"
     Assert-Check 'resume step runs claude --resume <id> in the folder from the transcript' ($null -ne $screen)
     Assert-Check 'resume step prints the resume notice with the folder' ($null -ne $screen -and $screen.Contains("Resuming Claude session 00000000 in $movedFolder"))
+    Assert-Check 'resume step starts a snapshot from the pane shell' ((& $waitForSnapshot) -and (Get-Content -LiteralPath $snapMarker -Raw).Trim() -eq "-Export -Auto -BackupDir $fakeBackups")
 
     # Mode 'ask': the step prompts, and the answer decides. Clear-Host keeps an earlier
     # step's output from satisfying the next wait.
@@ -344,6 +369,15 @@ try {
     $screen = Wait-ForScreen -Text 'OFF-DONE'
     Assert-Check 'off: no prompt and no resume' ($null -ne $screen -and -not $screen.Contains('[Y/n]') -and -not $screen.Contains('FAKE-CLAUDE'))
     Assert-Check 'off: the record is kept' ((Get-TestLabels).'claude.session' -eq $idShellCd)
+
+    # A shell Claude starts for its own commands carries CLAUDECODE, and starts no snapshot.
+    # The 'off' run above started one; let it land first, so it can't be mistaken for this one.
+    $null = & $waitForSnapshot
+    Start-Sleep -Seconds 1
+    Remove-Item -LiteralPath $snapMarker -ErrorAction SilentlyContinue
+    hc send $terminalName "Clear-Host; `$env:CLAUDECODE = '1'; `$global:HcClaudeResumeDone = `$null; . '$resumeScript'; Remove-Item Env:CLAUDECODE; 'CLAUDECODE-DONE'" | Out-Null
+    $screen = Wait-ForScreen -Text 'CLAUDECODE-DONE'
+    Assert-Check 'resume step in a shell started by Claude starts no snapshot' ($null -ne $screen -and -not (& $waitForSnapshot 3))
 
     # Mode 'off' leaves every record alone, even a broken one, so clearing is checked under 'all'.
     Set-Content -LiteralPath $modeFile -Value '{ "mode": "all" }'

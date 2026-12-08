@@ -18,6 +18,9 @@
       ask - asks [Y/n] in the pane first. This is the default.
       all - resumes straight away.
     HC_CLAUDE_RESUME=0 forces off. Outside a herdr-core terminal it returns at once.
+
+    Every pane shell also starts an automatic backup snapshot when one is due (see
+    Start-HcPaneSnapshot), whatever the mode.
 #>
 
 <#
@@ -397,6 +400,45 @@ function Read-HcClaudeResumeAnswer {
 
 <#
 .SYNOPSIS
+    Starts an automatic backup snapshot from a pane's shell, when one is due.
+
+.DESCRIPTION
+    Every new tab, split or recovered pane starts a shell that runs this, so the
+    backups follow the layout as it changes, not only as Claude sessions start.
+    hc-claude-snapshot.ps1 beside this script decides whether a snapshot is due and
+    starts it in the background, so the shell isn't held up. Shells that Claude
+    starts for its own commands (CLAUDECODE) are skipped. It prints nothing and
+    swallows every error: a snapshot is never worth a broken shell.
+
+.PARAMETER ScriptRoot
+    The folder holding hc-claude-snapshot.ps1, hc-claude-backup.ps1 and config.json.
+.PARAMETER BackupDir
+    The backups folder.
+.PARAMETER Environment
+    The environment values that affect it: CLAUDECODE.
+
+.OUTPUTS
+    $true when a snapshot was started.
+#>
+function Start-HcPaneSnapshot {
+    param(
+        [string]$ScriptRoot = $PSScriptRoot,
+        [string]$BackupDir = (Join-Path $HOME '.hc-claude-resume/backups'),
+        [hashtable]$Environment = @{}
+    )
+    if (-not [string]::IsNullOrEmpty([string]$Environment['CLAUDECODE'])) { return $false }
+    $helper = Join-Path $ScriptRoot 'hc-claude-snapshot.ps1'
+    if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) { return $false }
+    try {
+        . $helper
+        return [bool](Start-HcAutoSnapshot -ScriptRoot $ScriptRoot -BackupDir $BackupDir)
+    } catch {
+        return $false
+    }
+}
+
+<#
+.SYNOPSIS
     Reads this terminal's record and acts on Get-HcClaudeResumeDecision: resumes the session, clears stale labels, or does nothing.
 
 .DESCRIPTION
@@ -413,6 +455,9 @@ function Invoke-HcClaudeResume {
     # Re-running the profile (`. $PROFILE`) in a shell that already resumed must not start Claude again.
     if ($global:HcClaudeResumeDone) { return }
     $global:HcClaudeResumeDone = $true
+
+    # Before the decision is acted on: a resume holds this shell until Claude exits.
+    $null = Start-HcPaneSnapshot -Environment @{ CLAUDECODE = $env:CLAUDECODE }
 
     try {
         $dim = if ($PSStyle) { $PSStyle.Dim } else { '' }

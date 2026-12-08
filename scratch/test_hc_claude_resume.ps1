@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-    Regression checks for hc-claude-resume: the resume decision and modes, the hook against a
-    throwaway herdr-core terminal, the resume step itself, and the installer.
+    Regression checks for hc-claude-resume: the resume decision and modes (a new session for
+    a pane with nothing to resume included), the snapshot each pane shell starts, the hook
+    against a throwaway herdr-core terminal, the resume step itself, and the installer.
 
 .DESCRIPTION
     Run from anywhere with `pwsh -NoProfile -File scratch/test_hc_claude_resume.ps1`.
@@ -446,7 +447,7 @@ try {
     $profileText = [IO.File]::ReadAllText($profilePath)
     Assert-Check 'install twice: one profile block' ([regex]::Matches($profileText, '>>> hc-claude-resume >>>').Count -eq 1)
     Assert-Check 'install keeps the existing profile line' ($profileText.StartsWith("Write-Host 'existing profile line'"))
-    Assert-Check 'install copies both scripts' ((Test-Path (Join-Path $installDir 'hc-claude-session.ps1')) -and (Test-Path (Join-Path $installDir 'hc-claude-resume.ps1')))
+    Assert-Check 'install copies all four scripts' (@('hc-claude-session.ps1', 'hc-claude-resume.ps1', 'hc-claude-backup.ps1', 'hc-claude-snapshot.ps1' | Where-Object { Test-Path (Join-Path $installDir $_) }).Count -eq 4)
     Assert-Check 'install backs up settings' (@(Get-ChildItem -LiteralPath $work -Filter 'settings.json.bak-*').Count -ge 1)
 
     $installedMode = { (Get-Content -Raw -LiteralPath (Join-Path $installDir 'config.json') | ConvertFrom-Json).mode }

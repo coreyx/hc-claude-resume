@@ -100,7 +100,7 @@ None at this time.
   - Update the dry run (`scratch/dry_run_resume.ps1`) to show `new session` for these panes.
 
 #### [MODIFY] `hc-claude-backup.ps1`
-- [ ] **TASK-7:** Add a pane action kind `new` for a local session whose transcript is missing (today: `shell` with "transcript not found").
+- [x] **TASK-7:** Add a pane action kind `new` for a local session whose transcript is missing (today: `shell` with "transcript not found").
   - In `Get-HcPaneAction`, the folder is `sessionFolder` if it exists, else the pane's folder, and the note is "no conversation to resume; starting a new session".
   - In `Initialize-HcPane`, send `Set-Location -LiteralPath '<folder>'; <ClaudeCommand>`.
   - In `Format-HcPaneAction`, print `new Claude session in <folder> (session <8 chars> had no conversation to resume)`.

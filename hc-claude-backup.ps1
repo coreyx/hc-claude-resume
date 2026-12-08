@@ -531,12 +531,16 @@ function Get-HcOpenTabBlocks {
 
 .DESCRIPTION
     A session is resumed only when nothing is running it already and, for a local
-    session, its transcript still exists; otherwise the pane comes back as a shell and
-    the reason is noted. A remote session is resumed later only if the new terminal's
-    shell turns out to be bash, zsh or sh, since the commands sent are POSIX.
+    session, its transcript still exists. A local session with no transcript ran Claude
+    without anything typed yet (Claude writes a transcript only then), or is old enough
+    that Claude deleted it: its pane gets a new Claude session in the same folder
+    ('new'), since that is the closest thing to what was there. A running session's
+    pane comes back as a shell, with the reason noted. A remote session is resumed
+    later only if the new terminal's shell turns out to be bash, zsh or sh, since the
+    commands sent are POSIX.
 
 .OUTPUTS
-    A hashtable with Kind ('resume' | 'shell' | 'remote-resume' | 'remote-shell'),
+    A hashtable with Kind ('resume' | 'new' | 'shell' | 'remote-resume' | 'remote-shell'),
     Session, Folder (where the shell should be) and Note.
 #>
 function Get-HcPaneAction {
@@ -560,12 +564,13 @@ function Get-HcPaneAction {
         $action.Folder = $sessionFolder
         return $action
     }
+    $action.Session = $session
     if (-not (Find-HcClaudeTranscript -SessionId $session -ProjectsRoot $ProjectsRoot)) {
-        $action.Note = "session $($session.Substring(0, 8)): transcript not found"
+        $action.Kind = 'new'
+        $action.Folder = if (Test-Path -LiteralPath $sessionFolder -PathType Container) { $sessionFolder } else { [string]$Pane.folder }
         return $action
     }
     $action.Kind = 'resume'
-    $action.Session = $session
     # The session's folder may have been deleted since the backup; Claude still finds the
     # session from any folder, so the pane's own folder will do.
     $action.Folder = if (Test-Path -LiteralPath $sessionFolder -PathType Container) { $sessionFolder } else { [string]$Pane.folder }
@@ -679,6 +684,7 @@ function Format-HcPaneAction {
     param([Parameter(Mandatory)][hashtable]$Action)
     $line = switch ($Action.Kind) {
         'resume' { "resume $($Action.Session.Substring(0, 8)) in $($Action.Folder)" }
+        'new' { "new Claude session in $($Action.Folder) (session $($Action.Session.Substring(0, 8)) had no conversation to resume)" }
         'remote-resume' { "resume $($Action.Session.Substring(0, 8)) in $($Action.Folder) (remote, if its shell is bash, zsh or sh)" }
         'remote-shell' { "remote shell in $($Action.Folder)" }
         default { "shell in $($Action.Folder)" }
@@ -705,8 +711,11 @@ function Format-HcClaudeImportPlan {
             }
             'skip' { "Space $(& $label $space.name) in ${where}: open, $($entry.Present) of $total sessions running; nothing to do" }
             'fill' {
-                $resumes = @($entry.Fills | ForEach-Object { $_.Panes } | Where-Object { $_.Kind -like '*resume' }).Count
-                "Space $(& $label $space.name) in ${where}: open, $($entry.Present) of $total sessions running; add $($entry.Tabs.Count) tab(s), resume $resumes session(s) in open tabs"
+                $fillPanes = @($entry.Fills | ForEach-Object { $_.Panes })
+                $resumes = @($fillPanes | Where-Object { $_.Kind -like '*resume' }).Count
+                $news = @($fillPanes | Where-Object { $_.Kind -eq 'new' }).Count
+                $newText = if ($news -gt 0) { ", start $news new session(s)" } else { '' }
+                "Space $(& $label $space.name) in ${where}: open, $($entry.Present) of $total sessions running; add $($entry.Tabs.Count) tab(s), resume $resumes session(s)$newText in open tabs"
             }
         }
         foreach ($tab in $entry.Tabs) {
@@ -882,7 +891,7 @@ function ConvertTo-HcQuoted {
 
 <#
 .SYNOPSIS
-    Puts a new pane's shell in its folder and, for a session, resumes it there.
+    Puts a new pane's shell in its folder and, for a session, resumes it there, or starts a new one ('new').
 
 .DESCRIPTION
     The command is typed into the pane's own shell with `hc send` rather than given to
@@ -912,9 +921,11 @@ function Initialize-HcPane {
     } else {
         $command = 'Set-Location -LiteralPath ' + (ConvertTo-HcQuoted $Action.Folder)
         if ($Action.Kind -eq 'resume') { $command += "; $ClaudeCommand --resume $($Action.Session)" }
+        if ($Action.Kind -eq 'new') { $command += "; $ClaudeCommand" }
     }
     & $script:InvokeHc @('send', $Terminal, $command) 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) { return "couldn't send to ${Terminal}" }
+    if ($Action.Kind -eq 'new') { return "new Claude session in $($Action.Folder) (session $($Action.Session.Substring(0, 8)) had no conversation to resume)" }
     if ($Action.Session) { return "resumed $($Action.Session.Substring(0, 8)) in $($Action.Folder)" }
     return "shell in $($Action.Folder)"
 }

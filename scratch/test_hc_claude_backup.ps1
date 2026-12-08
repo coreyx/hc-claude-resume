@@ -267,7 +267,7 @@ try {
     Assert-Check 'plan: with nothing open, every Space is created' (($result | ForEach-Object { $_.Action }) -join ',' -eq 'create,create,create')
     Assert-Check 'plan: a created tab resumes its sessions and keeps its shells' ($kinds -eq 'resume,resume,shell' -and $alpha.Tabs[0].Panes[1].Folder -eq $movedTo) "(got $kinds)"
     $notes = $alpha.Tabs[1].Panes
-    Assert-Check 'plan: a session with no transcript becomes a shell, with the reason' ($notes[0].Kind -eq 'resume' -and $notes[1].Kind -eq 'shell' -and $notes[1].Note -like '*transcript not found*')
+    Assert-Check 'plan: a session with no transcript gets a new session in its folder' ($notes[0].Kind -eq 'resume' -and $notes[1].Kind -eq 'new' -and $notes[1].Folder -eq $folderA -and $notes[1].Session -eq $idGone)
     Assert-Check 'plan: a remote session is resumed through the remote shell' ($result[2].Tabs[0].Panes[0].Kind -eq 'remote-resume' -and $result[2].Tabs[0].Panes[0].Folder -eq '/srv/app')
 
     # alpha is open with both tabs, and every session in it is running.
@@ -301,7 +301,7 @@ try {
     $lines = @(Format-HcClaudeImportPlan -Plan (& $plan (& $openLayout @((& $openAlpha @('t1')))) @{ 't1' = (& $liveRecord $idA) }))
     Assert-Check 'plan: -WhatIf lines describe each Space, tab and pane' (
         $lines[0] -like "Space 'alpha' in *: open, 1 of 4 sessions running; add 1 tab(s), resume 1 session(s) in open tabs" -and
-        @($lines | Where-Object { $_ -like '*transcript not found*' }).Count -eq 1 -and
+        @($lines | Where-Object { $_ -like "*new Claude session in $folderA (session 00000000 had no conversation to resume)" }).Count -eq 1 -and
         @($lines | Where-Object { $_ -like "Space (unnamed) in*: create" }).Count -eq 1) "(lines: $($lines -join ' | '))"
 
     Write-Host '# Read-HcClaudeBackup'
@@ -360,6 +360,8 @@ try {
         $remoteShell = 'fish'
         $outcome = Initialize-HcPane -Terminal 'box/t9' -Action $remoteAction -ClaudeCommand 'claude'
         Assert-Check 'remote: on an unknown shell, nothing is sent and the pane stays a shell' ($sent.Count -eq 0 -and $outcome -like "layout only*fish*")
+        $outcome = Initialize-HcPane -Terminal 't9' -Action @{ Kind = 'new'; Session = $idGone; Folder = "C:\it's"; Note = '' } -ClaudeCommand 'claude'
+        Assert-Check 'new: a pane with no conversation gets claude, with no --resume, in its folder' ($sent.Count -eq 1 -and $sent[0] -eq "Set-Location -LiteralPath 'C:\it''s'; claude" -and $outcome -like 'new Claude session in *') "(sent $($sent -join ' | '))"
     } finally {
         $script:InvokeHc = $savedHc
     }

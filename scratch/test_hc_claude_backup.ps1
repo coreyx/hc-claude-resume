@@ -591,6 +591,63 @@ try {
     $stillLive = @($liveTerminals | Where-Object { (hc get $_ --json 2>$null | Out-String) -match '"state":\s*"live"' })
     Assert-Check 'live: the test Space is closed again, and its terminals are gone' ((& $findLiveSpace).Count -eq 0 -and $liveTerminals.Count -eq 3 -and $stillLive.Count -eq 0) "(terminals $($liveTerminals -join ','); still live $($stillLive -join ','))"
 
+    # --- 6b. Live import into an open Space ---------------------------------------
+    Write-Host '# Import-HcClaudeBackup into an open Space'
+    # A Space with a one-pane tab and a three-pane tab whose middle pane is named. All
+    # four panes start in the same folder, so only their terminals tell them apart.
+    $openName = 'hcb-test-' + [guid]::NewGuid().ToString().Substring(0, 8)
+    $openFile = Join-Path $work 'open-backup.json'
+    @{ format = 'hc-claude-backup'; version = 1; created = '2026-01-02T03:04:05'; spaces = @(
+        @{ name = $openName; folder = $liveFolder; machine = $null; tabs = @(
+            @{ name = 'one'; root = @{ type = 'row'; children = @(@{ type = 'pane'; folder = $liveFolder; session = $null; sessionFolder = $null }) } }
+            @{ name = 'two'; root = @{ type = 'row'; children = @(
+                @{ type = 'pane'; folder = $liveFolder; session = $null; sessionFolder = $null }
+                @{ type = 'pane'; name = 'middle'; folder = $liveFolder; session = $null; sessionFolder = $null }
+                @{ type = 'pane'; folder = $liveFolder; session = $null; sessionFolder = $null }
+            ) } }
+        ) }
+    ) } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $openFile
+    $openSpaceDoc = { @((Get-HcLayoutDocument).spaces | Where-Object { $_.name -eq $openName }) }
+    $titlesOf = { param($Tab) @(Get-HcOpenTabBlocks -Node $Tab.root | ForEach-Object { if ($_.PSObject.Properties['title']) { [string]$_.title } else { '' } }) -join '|' }
+    $openTerminals = @()
+    try {
+        $null = Import-HcClaudeBackup -Path $openFile -ClaudeCommand "& '$fake'" -ProjectsRoot $projectsRoot
+        $doc = & $openSpaceDoc
+        Assert-Check 'open: a created pane gets its name' ($doc.Count -eq 1 -and (& $titlesOf $doc[0].tabs[1]) -eq '|middle|') "(titles $(& $titlesOf $doc[0].tabs[1]))"
+
+        # Back up the test Space as it is now, terminals included, the way -Export does.
+        $layoutNow = [pscustomobject]@{ spaces = @($doc) }
+        $snapshot = ConvertTo-HcClaudeBackup -Layout $layoutNow -Terminals (Get-HcTerminalRecords -Layout $layoutNow) -ProjectsRoot $projectsRoot
+        $snapshot | ConvertTo-Json -Depth 50 | Set-Content -LiteralPath $openFile
+        $openTerminals = @($doc[0].tabs | ForEach-Object { Get-HcLayoutTerminals -Node $_.root })
+
+        # Lose the middle pane and the whole first tab.
+        $middle = @(Get-HcOpenTabBlocks -Node $doc[0].tabs[1].root)[1]
+        $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'pane.close', '--pane', [string]$middle.id)
+        $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'tab.close', '--id', [string]$doc[0].tabs[0].id, '--confirmed', 'true')
+        Start-Sleep -Seconds 1
+
+        $imported = Import-HcClaudeBackup -Path $openFile -ClaudeCommand "& '$fake'" -ProjectsRoot $projectsRoot
+        Start-Sleep -Seconds 1
+        $doc = & $openSpaceDoc
+        $tabNames = @($doc[0].tabs | ForEach-Object { $_.name }) -join ','
+        Assert-Check 'open: the lost tab comes back in its place' ($tabNames -eq 'one,two') "(tabs $tabNames; $($imported.Lines -join ' | '))"
+        $two = @($doc[0].tabs | Where-Object { $_.name -eq 'two' })[0]
+        $twoTerminals = @(Get-HcLayoutTerminals -Node $two.root)
+        Assert-Check 'open: the lost pane comes back between the other two, with its name' (
+            (& $titlesOf $two) -eq '|middle|' -and $twoTerminals[0] -eq $openTerminals[1] -and $twoTerminals[2] -eq $openTerminals[3] -and $twoTerminals[1] -notin $openTerminals) "(titles $(& $titlesOf $two); terminals $($twoTerminals -join ','); lines $($imported.Lines -join ' | '))"
+
+        $again = Import-HcClaudeBackup -Path $openFile -ClaudeCommand "& '$fake'" -ProjectsRoot $projectsRoot -WhatIf
+        Assert-Check 'open: a second import adds nothing' (@($again.Plan)[0].Action -eq 'skip') "(lines $($again.Lines -join ' | '))"
+    } finally {
+        $openSpace = @((Invoke-HcHerdrAppCommand -Arguments @('ls')).spaces | Where-Object { $_.name -eq $openName })
+        $openTerminals = @($openTerminals) + @($openSpace | ForEach-Object { $_.tabs } | ForEach-Object { $_.terminals } | ForEach-Object { [string]$_.terminal })
+        foreach ($space in $openSpace) { $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'space.close', '--id', [string]$space.id, '--confirmed', 'true') }
+    }
+    Start-Sleep -Seconds 1
+    $stillLive = @($openTerminals | Select-Object -Unique | Where-Object { (hc get $_ --json 2>$null | Out-String) -match '"state":\s*"live"' })
+    Assert-Check 'open: the test Space is closed again, and its terminals are gone' ((& $openSpaceDoc).Count -eq 0 -and $stillLive.Count -eq 0) "(still live $($stillLive -join ','))"
+
     # --- 7. Hook starts snapshots --------------------------------------------------
     Write-Host '# hc-claude-session.ps1 starts snapshots'
     # A copy of the hook beside a stand-in backup script that records how it was started.

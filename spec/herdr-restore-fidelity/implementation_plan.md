@@ -168,7 +168,7 @@ None at this time.
 ### Tests
 
 #### [MODIFY] `scratch/test_hc_claude_backup.ps1`
-- [ ] **TASK-14:** Add the cases under Verification Plan, and update the fill checks that change meaning.
+- [x] **TASK-14:** Add the cases under Verification Plan, and update the fill checks that change meaning.
 
 #### [MODIFY] `scratch/test_hc_claude_resume.ps1`
 - [ ] **TASK-15:** Add the fresh-Claude decision and prompt cases, and the profile step's snapshot trigger.

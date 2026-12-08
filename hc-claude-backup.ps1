@@ -579,6 +579,181 @@ function Get-HcPaneAction {
 
 <#
 .SYNOPSIS
+    Lists a backup tab's panes in tree order, each with its place among its siblings.
+
+.DESCRIPTION
+    The place is what Get-HcTabRestorePlan needs to put a restored pane back beside a
+    neighbor: the container holding the pane (row or column), and its index there.
+
+.OUTPUTS
+    One hashtable per pane, in order: Pane (the backed-up pane), Parent (the container
+    node, or $null for a tab with one pane) and Slot (its index among Parent's children).
+#>
+function Get-HcBackupPaneSlots {
+    param($Node, $Parent = $null, [int]$Slot = 0)
+    if (-not $Node) { return }
+    if ($Node.type -eq 'pane') { return @{ Pane = $Node; Parent = $Parent; Slot = $Slot } }
+    $children = @($Node.children)
+    for ($i = 0; $i -lt $children.Count; $i++) { Get-HcBackupPaneSlots -Node $children[$i] -Parent $Node -Slot $i }
+}
+
+<#
+.SYNOPSIS
+    Works out which panes of a backed-up tab are missing from its open tab, and where each goes back.
+
+.DESCRIPTION
+    Each pane of the open tab is matched to at most one backed-up pane, so a restore
+    never duplicates a pane that is still there:
+
+    1. A backed-up pane whose session is running claims the open pane that carries it.
+       If it runs in another tab, the pane is neither matched here nor restored.
+    2. A content pane is one with something to resume: a local session that has a
+       transcript, or any remote session. A content pane whose session isn't running is
+       restored, with the action from Get-HcPaneAction.
+    3. A shape pane is one with nothing to resume: a shell, or a local session with no
+       transcript. Shape panes keep the tab's shape, so they are matched to the open
+       panes nobody claimed: first by name (a backed-up name equal to the pane's
+       title), then by folder (the pane's current folder), then the rest in tree order.
+       Only shape panes left without a match are restored.
+
+    A restored pane goes beside its nearest backed-up sibling in the same row or
+    column that is a single pane and is already matched or restored, preceding
+    siblings first: right of it in a row, below it in a column. When that neighbor
+    came after it in the backup, Before is set, so the import swaps the two. With no
+    such neighbor, it goes right of the tab's last pane, after any restored there
+    before it. Herdr records no pane sizes, so those can't be restored.
+
+.PARAMETER BackupTab
+    The backed-up tab: name and root.
+.PARAMETER OpenTab
+    The matching tab from the open layout document: id, name and root, whose blocks
+    have an id, an optional title and a terminal.
+.PARAMETER Live
+    Address to `hc get` record for the live terminals: their folder and session.
+.PARAMETER Present
+    Session to the address of the live terminal carrying it, from Get-HcPresentSessions.
+.PARAMETER Machine
+    The Space's machine, or $null for this computer.
+.PARAMETER ProjectsRoot
+    Claude Code's projects folder, to check that local transcripts still exist.
+
+.OUTPUTS
+    A hashtable with:
+      Restore - the panes to restore, in backed-up tree order. Each has Action (from
+                Get-HcPaneAction), Backup (the backed-up pane), Anchor (@{ Pane = <open
+                pane id> } or @{ Restore = <index of an earlier entry> }), Direction
+                ('right' | 'down'), Before (bool) and AnchorFolder (the neighbor's
+                folder, for the plan's lines).
+      Matched - one entry per matched pane: Backup and Open (Id, Title, Terminal, Cwd, Session).
+#>
+function Get-HcTabRestorePlan {
+    param(
+        [Parameter(Mandatory)]$BackupTab,
+        [Parameter(Mandatory)]$OpenTab,
+        [Parameter(Mandatory)][hashtable]$Live,
+        [Parameter(Mandatory)][hashtable]$Present,
+        [string]$Machine,
+        [Parameter(Mandatory)][string]$ProjectsRoot
+    )
+
+    $blocks = @(Get-HcOpenTabBlocks -Node $OpenTab.root)
+    $open = @(foreach ($block in $blocks) {
+        if (-not ($block.content -and $block.content.terminal)) { continue }
+        $terminal = [string]$block.content.terminal
+        $record = $Live[$terminal]
+        $title = if ($block.PSObject.Properties['title']) { [string]$block.title } else { '' }
+        @{
+            Id = [string]$block.id; Title = $title; Terminal = $terminal
+            Cwd = if ($record) { [string]$record.cwd } else { '' }
+            Session = if ($record -and $record.labels) { [string]$record.labels.'claude.session' } else { '' }
+        }
+    })
+    $slots = @(Get-HcBackupPaneSlots -Node $BackupTab.root)
+    # Per backed-up pane (by slot index): the open pane it matched, and whether it is restored.
+    $matchedTo = @{}
+    $claimed = @{}
+    $restoreSlot = @{}
+    $shapes = [System.Collections.Generic.List[int]]::new()
+
+    for ($i = 0; $i -lt $slots.Count; $i++) {
+        $pane = $slots[$i].Pane
+        $session = [string]$pane.session
+        if ($session -and $Present.ContainsKey($session)) {
+            $carrier = $open | Where-Object { $_.Terminal -eq $Present[$session] -and -not $claimed.ContainsKey($_.Id) } | Select-Object -First 1
+            if ($carrier) { $matchedTo[$i] = $carrier; $claimed[$carrier.Id] = $true }
+            continue
+        }
+        $content = $session -and ($Machine -or (Find-HcClaudeTranscript -SessionId $session -ProjectsRoot $ProjectsRoot))
+        if ($content) { $restoreSlot[$i] = $true } else { $shapes.Add($i) }
+    }
+
+    # Shape panes: by name, then by folder, then the rest in order.
+    $rules = @(
+        { param($Pane, $Candidate) $name = if ($Pane.PSObject.Properties['name']) { [string]$Pane.name } else { '' }; $name -and $name -ceq $Candidate.Title }
+        { param($Pane, $Candidate) $Candidate.Cwd -and (Test-HcSameFolder ([string]$Pane.folder) $Candidate.Cwd) }
+        { param($Pane, $Candidate) $true }
+    )
+    foreach ($rule in $rules) {
+        foreach ($i in $shapes) {
+            if ($matchedTo.ContainsKey($i)) { continue }
+            $candidate = $open | Where-Object { -not $claimed.ContainsKey($_.Id) -and (& $rule $slots[$i].Pane $_) } | Select-Object -First 1
+            if ($candidate) { $matchedTo[$i] = $candidate; $claimed[$candidate.Id] = $true }
+        }
+    }
+    foreach ($i in $shapes) { if (-not $matchedTo.ContainsKey($i)) { $restoreSlot[$i] = $true } }
+
+    $restore = [System.Collections.Generic.List[hashtable]]::new()
+    $restoreIndex = @{}
+    $lastBlock = if ($blocks.Count -gt 0) { $blocks[-1] } else { $null }
+    $lastBlockFolder = if ($lastBlock -and $lastBlock.content -and $lastBlock.content.terminal -and $Live[[string]$lastBlock.content.terminal]) { [string]$Live[[string]$lastBlock.content.terminal].cwd } else { '' }
+    $tail = if ($lastBlock) { @{ Anchor = @{ Pane = [string]$lastBlock.id }; Folder = $lastBlockFolder } } else { $null }
+    $folderOf = { param([int]$Index) if ($matchedTo.ContainsKey($Index)) { $matchedTo[$Index].Cwd } else { $restore[$restoreIndex[$Index]].Action.Folder } }
+
+    for ($i = 0; $i -lt $slots.Count; $i++) {
+        if (-not $restoreSlot.ContainsKey($i)) { continue }
+        $slot = $slots[$i]
+        $entry = @{
+            Action = (Get-HcPaneAction -Pane $slot.Pane -Machine $Machine -Present $Present -ProjectsRoot $ProjectsRoot)
+            Backup = $slot.Pane; Anchor = $null; Direction = 'right'; Before = $false; AnchorFolder = ''
+        }
+        if ($slot.Parent) {
+            # Slot indexes of this pane's siblings that are single panes, nearest first.
+            $siblingIndex = @{}
+            for ($j = 0; $j -lt $slots.Count; $j++) { if ($slots[$j].Parent -eq $slot.Parent) { $siblingIndex[$slots[$j].Slot] = $j } }
+            $preceding = @(for ($k = $slot.Slot - 1; $k -ge 0; $k--) { if ($siblingIndex.ContainsKey($k)) { @{ Index = $siblingIndex[$k]; Before = $false } } })
+            $following = @(for ($k = $slot.Slot + 1; $k -lt @($slot.Parent.children).Count; $k++) { if ($siblingIndex.ContainsKey($k)) { @{ Index = $siblingIndex[$k]; Before = $true } } })
+            foreach ($neighbor in @($preceding + $following)) {
+                $n = $neighbor.Index
+                if ($matchedTo.ContainsKey($n)) {
+                    $entry.Anchor = @{ Pane = $matchedTo[$n].Id }
+                } elseif ($restoreIndex.ContainsKey($n)) {
+                    $entry.Anchor = @{ Restore = $restoreIndex[$n] }
+                } else {
+                    continue
+                }
+                $entry.Direction = if ($slot.Parent.type -eq 'column') { 'down' } else { 'right' }
+                $entry.Before = $neighbor.Before
+                $entry.AnchorFolder = & $folderOf $n
+                break
+            }
+        }
+        $atTail = -not $entry.Anchor -and $tail
+        if ($atTail) {
+            $entry.Anchor = $tail.Anchor
+            $entry.AnchorFolder = $tail.Folder
+        }
+        $restoreIndex[$i] = $restore.Count
+        $restore.Add($entry)
+        # A pane placed at the end of the tab is the tab's last pane from now on.
+        if ($atTail) { $tail = @{ Anchor = @{ Restore = $restore.Count - 1 }; Folder = $entry.Action.Folder } }
+    }
+
+    $matched = @(foreach ($i in ($matchedTo.Keys | Sort-Object)) { @{ Backup = $slots[$i].Pane; Open = $matchedTo[$i] } })
+    return @{ Restore = $restore; Matched = $matched }
+}
+
+<#
+.SYNOPSIS
     Works out what an import would do: which Spaces to create, which open ones to fill in, and which to skip.
 
 .DESCRIPTION
@@ -588,9 +763,9 @@ function Get-HcPaneAction {
                every tab and pane is rebuilt.
       fill   - an open Space matches and something is missing. A backed-up tab is
                matched to an open tab by name, an unnamed one by position, or else
-               by holding one of its running sessions. A matched tab gets a new pane
-               for each missing session; plain shells aren't added, since they hold
-               nothing to restore. A tab with no match is rebuilt whole.
+               by holding one of its running sessions. A matched tab gets back only
+               the panes it lost, matched pane by pane (Get-HcTabRestorePlan), each
+               placed beside its old neighbor. A tab with no match is rebuilt whole.
       skip   - an open Space matches and nothing is missing.
     A session that's running anywhere is never resumed, even with -All.
 
@@ -607,7 +782,8 @@ function Get-HcPaneAction {
 
 .OUTPUTS
     One hashtable per Space: Action, Space, OpenSpace, Present, Missing, Tabs (tabs to
-    create, each with Tab and Panes) and Fills (each with OpenTab and Panes).
+    create, each with Tab and Panes) and Fills (each with OpenTab, and Restore and
+    Matched from Get-HcTabRestorePlan).
 #>
 function Get-HcClaudeImportPlan {
     param(
@@ -665,8 +841,8 @@ function Get-HcClaudeImportPlan {
             $tabIndex++
 
             if ($target) {
-                $missing = @($panes | Where-Object { $_.session -and -not $present.ContainsKey([string]$_.session) } | ForEach-Object { & $paneAction $_ })
-                if ($missing.Count -gt 0) { $entry.Fills.Add(@{ OpenTab = $target; Panes = $missing }) }
+                $tabPlan = Get-HcTabRestorePlan -BackupTab $tab -OpenTab $target -Live $Live -Present $present -Machine $machine -ProjectsRoot $ProjectsRoot
+                if ($tabPlan.Restore.Count -gt 0) { $entry.Fills.Add(@{ OpenTab = $target; Restore = $tabPlan.Restore; Matched = $tabPlan.Matched }) }
             } else {
                 $entry.Tabs.Add(@{ Tab = $tab; Panes = @($panes | ForEach-Object { & $paneAction $_ }) })
             }
@@ -695,6 +871,20 @@ function Format-HcPaneAction {
 
 <#
 .SYNOPSIS
+    Describes where a restored pane goes, for its line in the import plan: "right of <folder>".
+#>
+function Format-HcPanePlacement {
+    param([Parameter(Mandatory)][hashtable]$Entry)
+    $side = switch ($Entry.Direction) {
+        'down' { if ($Entry.Before) { 'above' } else { 'below' } }
+        default { if ($Entry.Before) { 'left of' } else { 'right of' } }
+    }
+    $neighbor = if ($Entry.AnchorFolder) { $Entry.AnchorFolder } else { 'the last pane' }
+    return "$side $neighbor"
+}
+
+<#
+.SYNOPSIS
     Turns an import plan into the lines -WhatIf prints, and the import prints before it acts.
 #>
 function Format-HcClaudeImportPlan {
@@ -711,7 +901,7 @@ function Format-HcClaudeImportPlan {
             }
             'skip' { "Space $(& $label $space.name) in ${where}: open, $($entry.Present) of $total sessions running; nothing to do" }
             'fill' {
-                $fillPanes = @($entry.Fills | ForEach-Object { $_.Panes })
+                $fillPanes = @($entry.Fills | ForEach-Object { $_.Restore } | ForEach-Object { $_.Action })
                 $resumes = @($fillPanes | Where-Object { $_.Kind -like '*resume' }).Count
                 $news = @($fillPanes | Where-Object { $_.Kind -eq 'new' }).Count
                 $newText = if ($news -gt 0) { ", start $news new session(s)" } else { '' }
@@ -724,7 +914,7 @@ function Format-HcClaudeImportPlan {
         }
         foreach ($fill in $entry.Fills) {
             "  open tab $(& $label $fill.OpenTab.name): add panes"
-            foreach ($pane in $fill.Panes) { "    $(Format-HcPaneAction -Action $pane)" }
+            foreach ($pane in $fill.Restore) { "    $(Format-HcPaneAction -Action $pane.Action), $(Format-HcPanePlacement -Entry $pane)" }
         }
     }
 }
@@ -1014,10 +1204,10 @@ function Import-HcClaudeBackup {
         }
         foreach ($fill in $entry.Fills) {
             $lastPane = [string]@(Get-HcOpenTabBlocks -Node $fill.OpenTab.root)[-1].id
-            foreach ($action in $fill.Panes) {
+            foreach ($restore in $fill.Restore) {
                 $split = New-HcSplitPane -Pane $lastPane -Direction 'right'
                 $lastPane = $split.Pane
-                $panes.Add(@{ Terminal = $split.Terminal; Action = $action })
+                $panes.Add(@{ Terminal = $split.Terminal; Action = $restore.Action })
             }
         }
 

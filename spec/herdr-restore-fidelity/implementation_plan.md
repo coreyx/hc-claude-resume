@@ -109,7 +109,7 @@ None at this time.
 ### Matching panes in open tabs
 
 #### [MODIFY] `hc-claude-backup.ps1`
-- [ ] **TASK-8:** Replace the session-only fill in `Get-HcClaudeImportPlan` with per-pane matching, in a new function: `Get-HcTabRestorePlan -BackupTab -OpenTab -Live -Present -Machine -ProjectsRoot`.
+- [x] **TASK-8:** Replace the session-only fill in `Get-HcClaudeImportPlan` with per-pane matching, in a new function: `Get-HcTabRestorePlan -BackupTab -OpenTab -Live -Present -Machine -ProjectsRoot`.
   - **Open panes** are the open tab's blocks: the pane id, its `title`, its terminal, and from `-Live` its `cwd` and `claude.session`.
   - **Content panes** are backup panes with a session that has a transcript, or any session on a remote Space.
     - A content pane whose session is present claims the open pane that carries it.

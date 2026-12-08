@@ -282,13 +282,17 @@ try {
     $result = & $plan $open @{ 't1' = (& $liveRecord $idA) }
     $fill = $result[0]
     Assert-Check 'plan: an open Space with something missing is filled' ($fill.Action -eq 'fill' -and $fill.Present -eq 1 -and $fill.Missing -eq 3)
-    Assert-Check 'plan: fill resumes the missing session into its open tab, without adding shells' ($fill.Fills.Count -eq 1 -and $fill.Fills[0].OpenTab.name -eq 'work' -and $fill.Fills[0].Panes.Count -eq 1 -and $fill.Fills[0].Panes[0].Session -eq $idMoved)
+    $restoredKinds = @($fill.Fills[0].Restore | ForEach-Object { $_.Action.Kind }) -join ','
+    Assert-Check 'plan: fill restores the lost session and the lost shell into its open tab' ($fill.Fills.Count -eq 1 -and $fill.Fills[0].OpenTab.name -eq 'work' -and $restoredKinds -eq 'resume,shell' -and $fill.Fills[0].Restore[0].Action.Session -eq $idMoved) "(got $restoredKinds)"
     Assert-Check 'plan: fill recreates the missing tab whole' ($fill.Tabs.Count -eq 1 -and $fill.Tabs[0].Tab.name -eq 'notes' -and $fill.Tabs[0].Panes.Count -eq 2)
 
     # A session waiting at the ask prompt is carried by its live terminal, so it's present.
     $open = & $openLayout @((& $openAlpha @('t1', 't2') @('renamed')))
     $result = & $plan $open @{ 't1' = (& $liveRecord $idA); 't2' = (& $liveRecord $idMoved) }
-    Assert-Check 'plan: a tab is matched by a running session when its name changed' ($result[0].Fills.Count -eq 0 -and $result[0].Tabs.Count -eq 1 -and $result[0].Tabs[0].Tab.name -eq 'notes')
+    # The renamed tab holds both sessions; only its third pane, a shell, is gone.
+    Assert-Check 'plan: a tab is matched by a running session when its name changed' (
+        $result[0].Tabs.Count -eq 1 -and $result[0].Tabs[0].Tab.name -eq 'notes' -and
+        $result[0].Fills.Count -eq 1 -and $result[0].Fills[0].OpenTab.name -eq 'renamed' -and @($result[0].Fills[0].Restore).Count -eq 1 -and $result[0].Fills[0].Restore[0].Action.Kind -eq 'shell')
 
     $result = & $plan $open @{ 't1' = (& $liveRecord $idA); 't2' = (& $liveRecord $idMoved) } -All
     $kinds = @($result[0].Tabs[0].Panes | ForEach-Object { $_.Kind }) -join ','
@@ -303,6 +307,62 @@ try {
         $lines[0] -like "Space 'alpha' in *: open, 1 of 4 sessions running; add 1 tab(s), resume 1 session(s) in open tabs" -and
         @($lines | Where-Object { $_ -like "*new Claude session in $folderA (session 00000000 had no conversation to resume)" }).Count -eq 1 -and
         @($lines | Where-Object { $_ -like "Space (unnamed) in*: create" }).Count -eq 1) "(lines: $($lines -join ' | '))"
+
+    Write-Host '# Get-HcTabRestorePlan'
+    # Synthetic tabs: a backed-up tab tree, an open tab whose blocks show terminals, and
+    # those terminals' live records (folder and session).
+    $backupTab = {
+        param($Root)
+        ConvertFrom-TestJson (@{ name = 'tab'; root = $Root } | ConvertTo-Json -Depth 20)
+    }
+    $shellPane = { param([string]$Folder, [string]$Name) $p = @{ type = 'pane'; folder = $Folder; session = $null; sessionFolder = $null }; if ($Name) { $p.name = $Name }; $p }
+    $sessionPane = { param([string]$Folder, [string]$Session) @{ type = 'pane'; folder = $Folder; session = $Session; sessionFolder = $Folder } }
+    $openTab = {
+        param([object[]]$Blocks, [string]$Type = 'row')
+        ConvertFrom-TestJson (@{ id = 'tb-x'; name = 'tab'; root = @{ id = 'tb-x'; type = $Type; children = @(
+            foreach ($b in $Blocks) { @{ id = "p-$($b.T)"; type = 'block'; title = [string]$b.Title; content = @{ terminal = $b.T } } }
+        ) } } | ConvertTo-Json -Depth 20)
+    }
+    $liveAt = { param([string]$Cwd, [string]$Session) ConvertFrom-TestJson (@{ state = 'live'; cwd = $Cwd; labels = @{ 'claude.session' = $Session } } | ConvertTo-Json) }
+    $tabPlan = {
+        param($Backup, $Open, [hashtable]$Live)
+        Get-HcTabRestorePlan -BackupTab $Backup -OpenTab $Open -Live $Live -Present (Get-HcPresentSessions -Live $Live) -ProjectsRoot $projectsRoot
+    }
+    $folderC = Join-Path $work 'gamma'
+    New-Item -ItemType Directory -Path $folderC | Out-Null
+
+    # Today's case: Claude sat unused in folder A, and the pane is now a shell in folder B.
+    $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $sessionPane $folderA $idGone)) }) (& $openTab @(@{ T = 'tx' })) @{ 'tx' = (& $liveAt $folderB) }
+    Assert-Check 'tab plan: a blank Claude pane whose shell moved folder restores nothing' ($result.Restore.Count -eq 0 -and $result.Matched.Count -eq 1)
+
+    $threeShells = & $backupTab @{ type = 'row'; children = @((& $shellPane $folderA), (& $shellPane $folderB), (& $shellPane $folderC)) }
+    $result = & $tabPlan $threeShells (& $openTab @(@{ T = 'ta' }, @{ T = 'tc' })) @{ 'ta' = (& $liveAt $folderA); 'tc' = (& $liveAt $folderC) }
+    $r = $result.Restore
+    Assert-Check 'tab plan: a tab that lost one of three shells gets that one back, right of its neighbor' ($r.Count -eq 1 -and $r[0].Action.Kind -eq 'shell' -and $r[0].Action.Folder -eq $folderB -and $r[0].Anchor.Pane -eq 'p-ta' -and $r[0].Direction -eq 'right' -and -not $r[0].Before)
+
+    $result = & $tabPlan (& $backupTab @{ type = 'column'; children = @((& $shellPane $folderA), (& $shellPane $folderB)) }) (& $openTab @(@{ T = 'tb' }) 'column') @{ 'tb' = (& $liveAt $folderB) }
+    $r = $result.Restore
+    Assert-Check 'tab plan: a pane whose neighbor came after it goes above it, with Before' ($r.Count -eq 1 -and $r[0].Action.Folder -eq $folderA -and $r[0].Anchor.Pane -eq 'p-tb' -and $r[0].Direction -eq 'down' -and $r[0].Before)
+    Assert-Check 'tab plan: the plan line says where the pane goes' ((Format-HcPanePlacement -Entry $r[0]) -eq "above $folderB")
+
+    $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $sessionPane $folderA $idA)) }) (& $openTab @(@{ T = 'ts' })) @{ 'ts' = (& $liveAt $folderA) }
+    Assert-Check 'tab plan: a missing session with a transcript is restored even with a shell in its folder' ($result.Restore.Count -eq 1 -and $result.Restore[0].Action.Kind -eq 'resume' -and $result.Matched.Count -eq 0)
+
+    $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $shellPane $folderA), (& $sessionPane $folderA $idA)) }) (& $openTab @(@{ T = 'tsess' }, @{ T = 'tsh' })) @{ 'tsess' = (& $liveAt $folderA $idA); 'tsh' = (& $liveAt $folderA) }
+    $pairs = @($result.Matched | ForEach-Object { "$([string]$_.Backup.session)=$($_.Open.Terminal)" }) -join ','
+    Assert-Check 'tab plan: a running session claims its own pane, wherever it is in the tab' ($result.Restore.Count -eq 0 -and $pairs -eq "=tsh,$idA=tsess") "(pairs $pairs)"
+
+    $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @(@{ type = 'column'; children = @((& $shellPane $folderA), (& $shellPane $folderB)) }, (& $shellPane $folderC)) }) (& $openTab @(@{ T = 'tc' })) @{ 'tc' = (& $liveAt $folderC) }
+    $r = $result.Restore
+    Assert-Check 'tab plan: with no neighbor in its column, a pane goes right of the tab''s last pane' ($r.Count -eq 2 -and $r[0].Anchor.Pane -eq 'p-tc' -and $r[0].Direction -eq 'right' -and (Format-HcPanePlacement -Entry $r[0]) -eq "right of $folderC")
+    Assert-Check 'tab plan: the next pane in that column goes below the restored one' ($r[1].Anchor.Restore -eq 0 -and $r[1].Direction -eq 'down' -and -not $r[1].Before)
+
+    $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $shellPane $folderA), (& $sessionPane $folderB $idGone)) }) (& $openTab @(@{ T = 'ta' })) @{ 'ta' = (& $liveAt $folderA) }
+    Assert-Check 'tab plan: a lost blank Claude pane comes back as a new session' ($result.Restore.Count -eq 1 -and $result.Restore[0].Action.Kind -eq 'new' -and $result.Restore[0].Action.Folder -eq $folderB)
+
+    $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $shellPane $folderA 'logs'), (& $shellPane $folderB)) }) (& $openTab @(@{ T = 't1st'; Title = '' }, @{ T = 't2nd'; Title = 'logs' })) @{ 't1st' = (& $liveAt $folderA); 't2nd' = (& $liveAt $folderB) }
+    $pairs = @($result.Matched | ForEach-Object { "$([string]$_.Backup.folder)=$($_.Open.Terminal)" }) -join ','
+    Assert-Check 'tab plan: a shape pane is matched by name ahead of folder' ($result.Restore.Count -eq 0 -and $pairs -eq "$folderA=t2nd,$folderB=t1st") "(pairs $pairs)"
 
     Write-Host '# Read-HcClaudeBackup'
     $badFile = Join-Path $work 'bad.json'

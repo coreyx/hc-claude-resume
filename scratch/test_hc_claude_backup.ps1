@@ -427,17 +427,23 @@ try {
     $hookDir = Join-Path $work 'hook'
     $hookBackups = Join-Path $work 'hook-backups'
     New-Item -ItemType Directory -Path $hookDir, $hookBackups | Out-Null
-    Copy-Item (Join-Path $repo 'hc-claude-session.ps1') $hookDir
+    Copy-Item (Join-Path $repo 'hc-claude-session.ps1'), (Join-Path $repo 'hc-claude-snapshot.ps1') $hookDir
     $marker = Join-Path $hookDir 'started.txt'
-    Set-Content -LiteralPath (Join-Path $hookDir 'hc-claude-backup.ps1') -Value "Set-Content -LiteralPath '$marker' -Value (`$args -join ' ')"
+    # Like the real export, the stand-in removes the lock when it ends.
+    Set-Content -LiteralPath (Join-Path $hookDir 'hc-claude-backup.ps1') -Value "Remove-Item -LiteralPath '$(Join-Path $hookBackups '.snapshot.lock')' -ErrorAction SilentlyContinue; Set-Content -LiteralPath '$marker' -Value (`$args -join ' ')"
     $hookConfig = Join-Path $hookDir 'config.json'
     $hookTerminal = 'hcb-hook-test'
     hc kill $hookTerminal 2>$null | Out-Null
     hc rm $hookTerminal 2>$null | Out-Null
     hc run --bg --keep --no-notify --name $hookTerminal -- pwsh -NoProfile -NoExit | Out-Null
     $runHook = {
+        param([string]$EndReason)
         Remove-Item -LiteralPath $marker -ErrorAction SilentlyContinue
-        $payload = @{ hook_event_name = 'SessionStart'; session_id = $idA; cwd = $folderA; source = 'startup' } | ConvertTo-Json -Compress
+        $payload = if ($EndReason) {
+            @{ hook_event_name = 'SessionEnd'; session_id = $idA; cwd = $folderA; reason = $EndReason } | ConvertTo-Json -Compress
+        } else {
+            @{ hook_event_name = 'SessionStart'; session_id = $idA; cwd = $folderA; source = 'startup' } | ConvertTo-Json -Compress
+        }
         $previous = $env:HC_TERMINAL_ID
         $env:HC_TERMINAL_ID = $hookTerminal
         try {
@@ -466,6 +472,19 @@ try {
         Remove-Item -LiteralPath $recent
         Set-Content -LiteralPath $hookConfig -Value '{ "snapshotMinutes": 0 }'
         Assert-Check 'hook: snapshotMinutes 0 never starts one' (-not (& $runHook).Started)
+
+        # SessionStart labels the terminal with the session, which SessionEnd checks for.
+        Remove-Item -LiteralPath $hookConfig
+        $null = & $runHook
+        $run = & $runHook -EndReason 'other'
+        Assert-Check 'hook: SessionEnd from a herdr-core stop (other) starts no snapshot' (-not $run.Started -and $run.Exit -eq 0 -and -not $run.Stdout)
+        $run = & $runHook -EndReason 'prompt_input_exit'
+        Assert-Check 'hook: SessionEnd from /exit starts a snapshot' ($run.Started -and $run.Exit -eq 0 -and -not $run.Stdout)
+
+        Remove-Item -LiteralPath (Join-Path $hookDir 'hc-claude-snapshot.ps1')
+        $run = & $runHook
+        $logTail = (Get-Content -LiteralPath (Join-Path $hookDir 'hook.log') -Tail 1)
+        Assert-Check 'hook: with the helper missing, it logs that and still exits 0 with no stdout' (-not $run.Started -and $run.Exit -eq 0 -and -not $run.Stdout -and $logTail -like '*hc-claude-snapshot.ps1 is missing*') "(log '$logTail')"
     } finally {
         hc kill $hookTerminal 2>$null | Out-Null
         for ($i = 0; $i -lt 20; $i++) {

@@ -12,9 +12,10 @@
     lets hc-claude-resume.ps1 resume the session in the recovered shell. On
     SessionEnd it clears those labels when the user quit Claude deliberately.
 
-    After labeling, it starts an automatic backup snapshot (hc-claude-backup.ps1
-    -Export -Auto) in a hidden background process, at most once every
-    snapshotMinutes from config.json. It never waits for the snapshot.
+    After labeling, and after clearing the labels on a deliberate end, it starts an
+    automatic backup snapshot through hc-claude-snapshot.ps1: hc-claude-backup.ps1
+    -Export -Auto in a hidden background process, at most once every snapshotMinutes
+    from config.json. It never waits for the snapshot.
 
     Only a Claude started directly in the terminal's root shell is recorded. The
     hook never writes to stdout, because Claude Code adds SessionStart stdout to the
@@ -183,7 +184,7 @@ function Invoke-SessionStart {
     }
     if (Set-HcLabels -TerminalId $terminalId -Labels $labels) {
         Write-HookLog "SessionStart $sessionId labeled (source=$($Payload.source))"
-        Start-AutoSnapshot
+        Start-HookSnapshot
     } else {
         Write-HookLog "SessionStart $sessionId failed: hc label exited $LASTEXITCODE"
     }
@@ -191,51 +192,21 @@ function Invoke-SessionStart {
 
 <#
 .SYNOPSIS
-    Reads snapshotMinutes from config.json beside this hook, or returns the default of 5.
+    Starts an automatic backup snapshot through hc-claude-snapshot.ps1, logging to hook.log.
 .DESCRIPTION
-    The hook can't load hc-claude-backup.ps1's settings reader: that loads the resume
-    script, which would run the resume step in this terminal. So it reads the one key
-    it needs. A bad value is logged and the default used.
+    The helper decides whether one is due and never waits for it, so Claude is never
+    held up. If the helper is missing (an older install, half updated), that is logged
+    and the hook carries on.
 #>
-function Get-SnapshotMinutes {
-    $configPath = Join-Path $PSScriptRoot 'config.json'
-    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { return 5 }
-    try {
-        $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
-    } catch {
-        Write-HookLog "can't read config.json; using snapshotMinutes 5"
-        return 5
+function Start-HookSnapshot {
+    $helper = Join-Path $PSScriptRoot 'hc-claude-snapshot.ps1'
+    if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) {
+        Write-HookLog 'snapshot not started: hc-claude-snapshot.ps1 is missing'
+        return
     }
-    if (-not ($config -and $config.PSObject.Properties['snapshotMinutes'])) { return 5 }
-    $value = $config.snapshotMinutes
-    if (($value -is [int] -or $value -is [long]) -and $value -ge 0 -and $value -le 1440) { return [int]$value }
-    Write-HookLog "snapshotMinutes '$value' isn't a whole number from 0 to 1440; using 5"
-    return 5
-}
-
-<#
-.SYNOPSIS
-    Starts an automatic backup snapshot in a hidden background process, unless one is recent.
-.DESCRIPTION
-    The newest auto-*.json file's write time is checked here first, so most session
-    starts don't start a process at all. The snapshot itself applies the same check
-    again, skips an unchanged layout and prunes old snapshots. Start-Process doesn't
-    pass this hook's stdout on to the new process, and the hook doesn't wait for it,
-    so Claude is never held up. Any failure is only logged.
-#>
-function Start-AutoSnapshot {
     try {
-        $backupScript = Join-Path $PSScriptRoot 'hc-claude-backup.ps1'
-        if (-not (Test-Path -LiteralPath $backupScript -PathType Leaf)) { return }
-        $minutes = Get-SnapshotMinutes
-        if ($minutes -eq 0) { return }
-        if (Test-Path -LiteralPath $BackupDir -PathType Container) {
-            $newest = Get-ChildItem -LiteralPath $BackupDir -Filter 'auto-*.json' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-            if ($newest -and ((Get-Date) - $newest.LastWriteTime).TotalMinutes -lt $minutes) { return }
-        }
-        $arguments = '-NoProfile -File "{0}" -Export -Auto -BackupDir "{1}"' -f $backupScript, $BackupDir
-        Start-Process -FilePath ([Environment]::ProcessPath) -ArgumentList $arguments -WindowStyle Hidden
-        Write-HookLog 'snapshot started'
+        . $helper
+        $null = Start-HcAutoSnapshot -ScriptRoot $PSScriptRoot -BackupDir $BackupDir -Log { param($Message) Write-HookLog $Message }
     } catch {
         Write-HookLog "snapshot not started: $($_.Exception.Message)"
     }
@@ -277,6 +248,10 @@ function Invoke-SessionEnd {
     }
     if (Set-HcLabels -TerminalId $terminalId -Labels $labels) {
         Write-HookLog "SessionEnd $sessionId cleared labels (reason=$reason)"
+        # The pane is now a plain shell, so the backup should say so. Only a deliberate
+        # end gets here: during a herdr-core stop, terminals are ending and a snapshot
+        # could record panes as shells that still had sessions.
+        Start-HookSnapshot
     } else {
         Write-HookLog "SessionEnd $sessionId failed: hc label exited $LASTEXITCODE"
     }

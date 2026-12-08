@@ -74,7 +74,7 @@ None at this time.
 - [x] **TASK-2:** In `Invoke-HcClaudeBackupExport -Auto`, remove `.snapshot.lock` in a `finally` block once the snapshot is done, whether it was written, skipped or failed.
 
 #### [MODIFY] `hc-claude-session.ps1`
-- [ ] **TASK-3:** Load `hc-claude-snapshot.ps1` from beside the hook, and replace `Start-AutoSnapshot` and `Get-SnapshotMinutes` with `Start-HcAutoSnapshot`.
+- [x] **TASK-3:** Load `hc-claude-snapshot.ps1` from beside the hook, and replace `Start-AutoSnapshot` and `Get-SnapshotMinutes` with `Start-HcAutoSnapshot`.
   - Start a snapshot after labeling on `SessionStart`, as now.
   - Also start one after clearing the labels on a deliberate `SessionEnd` (`prompt_input_exit`, `logout`). No other end reason starts one.
   - If the helper script is missing, log it and carry on. The hook still exits 0 with no output.

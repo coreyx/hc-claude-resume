@@ -206,6 +206,25 @@ try {
     Remove-Item -LiteralPath $snapRecent
     Set-Content -LiteralPath (Join-Path $snapRoot 'config.json') -Value '{ "snapshotMinutes": 0 }'
     Assert-Check 'snapshot: snapshotMinutes 0 never starts one' (-not (& $startSnapshot).Started)
+    # The snapshot removes the lock however it ends. The export and log are stand-ins,
+    # so nothing reads the real layout or writes beside the repo's scripts.
+    $savedExport = ${function:Export-HcClaudeBackup}
+    $savedBackupLog = ${function:Write-HcBackupLog}
+    $savedBackupDir = $script:BackupDir
+    $script:BackupDir = $snapBackups
+    ${function:Write-HcBackupLog} = { param($Message) $snapLog.Add($Message) }
+    try {
+        foreach ($case in @(@{ Name = 'written'; Body = { @{ Status = 'written'; Path = 'auto-x.json'; Warnings = @() } } }, @{ Name = 'failed'; Body = { throw 'layout unreadable' } })) {
+            Set-Content -LiteralPath $snapLock -Value 'held'
+            ${function:Export-HcClaudeBackup} = $case.Body
+            Invoke-HcClaudeBackupExport -Auto
+            Assert-Check "snapshot: the export removes the lock when it has $($case.Name)" (-not (Test-Path -LiteralPath $snapLock))
+        }
+    } finally {
+        ${function:Export-HcClaudeBackup} = $savedExport
+        ${function:Write-HcBackupLog} = $savedBackupLog
+        $script:BackupDir = $savedBackupDir
+    }
     Set-Content -LiteralPath (Join-Path $snapRoot 'config.json') -Value '{ "snapshotMinutes": "often" }'
     $snapLog.Clear()
     $minutes = Get-HcSnapshotMinutes -ConfigPath (Join-Path $snapRoot 'config.json') -Log { param($m) $snapLog.Add($m) }

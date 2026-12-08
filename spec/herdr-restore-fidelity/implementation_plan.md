@@ -71,7 +71,7 @@ None at this time.
   - `-Log` is a scriptblock, so each caller logs its own way: the hook to `hook.log`, the profile step nowhere.
 
 #### [MODIFY] `hc-claude-backup.ps1`
-- [ ] **TASK-2:** In `Invoke-HcClaudeBackupExport -Auto`, remove `.snapshot.lock` in a `finally` block once the snapshot is done, whether it was written, skipped or failed.
+- [x] **TASK-2:** In `Invoke-HcClaudeBackupExport -Auto`, remove `.snapshot.lock` in a `finally` block once the snapshot is done, whether it was written, skipped or failed.
 
 #### [MODIFY] `hc-claude-session.ps1`
 - [ ] **TASK-3:** Load `hc-claude-snapshot.ps1` from beside the hook, and replace `Start-AutoSnapshot` and `Get-SnapshotMinutes` with `Start-HcAutoSnapshot`.

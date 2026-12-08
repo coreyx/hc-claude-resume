@@ -1045,20 +1045,30 @@ function Write-HcBackupLog {
 <#
 .SYNOPSIS
     Runs -Export from the command line, printing the result, or logging it for -Auto.
+.DESCRIPTION
+    An automatic snapshot was started by Start-HcAutoSnapshot (hc-claude-snapshot.ps1),
+    which claimed .snapshot.lock in the backups folder so nothing else starts one at
+    the same time. The lock is removed here however the snapshot ends.
 #>
 function Invoke-HcClaudeBackupExport {
     param([string]$Path, [switch]$Auto)
+    if ($Auto) {
+        try {
+            $result = Export-HcClaudeBackup -Auto
+            foreach ($warning in $result.Warnings) { Write-HcBackupLog $warning }
+            if ($result.Status -eq 'written') { Write-HcBackupLog "snapshot written: $(Split-Path -Leaf $result.Path)" }
+        } catch {
+            Write-HcBackupLog "snapshot failed: $($_.Exception.Message)"
+        } finally {
+            Remove-Item -LiteralPath (Join-Path $script:BackupDir '.snapshot.lock') -Force -ErrorAction SilentlyContinue
+        }
+        return
+    }
     try {
-        $result = Export-HcClaudeBackup -Path $Path -Auto:$Auto
+        $result = Export-HcClaudeBackup -Path $Path
     } catch {
-        if ($Auto) { Write-HcBackupLog "snapshot failed: $($_.Exception.Message)"; return }
         Write-Host "hc-claude-backup: export failed: $($_.Exception.Message)"
         exit 1
-    }
-    if ($Auto) {
-        foreach ($warning in $result.Warnings) { Write-HcBackupLog $warning }
-        if ($result.Status -eq 'written') { Write-HcBackupLog "snapshot written: $(Split-Path -Leaf $result.Path)" }
-        return
     }
     foreach ($warning in $result.Warnings) { Write-Host "hc-claude-backup: $warning" }
     $counts = $result.Counts

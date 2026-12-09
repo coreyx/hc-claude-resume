@@ -204,6 +204,11 @@ try {
     }
     $run = & $startSnapshot
     Assert-Check 'snapshot: with no snapshot yet, one is started and the lock is claimed' ($run.Started -and $run.Ran -and (Test-Path -LiteralPath $snapLock) -and $snapLog -contains 'snapshot started')
+    $snapArgs = [string](Get-Content -LiteralPath $snapMarker -Raw)
+    Assert-Check 'snapshot: the caller''s PATH is passed on with -SearchPath' ($snapArgs.Contains('-SearchPath ' + $env:PATH.TrimEnd('\')))
+    $searchProbe = 'C:\hcb-probe-dir;C:\hcb probe two'
+    $seenPath = & ([Environment]::ProcessPath) -NoProfile -Command "& '$(Join-Path $repo 'hc-claude-backup.ps1')' -SearchPath '$searchProbe'; `$env:PATH"
+    Assert-Check 'snapshot: the backup script finds programs on -SearchPath' ($seenPath -eq $searchProbe)
     Assert-Check 'snapshot: while the lock is fresh, nothing is started' (-not (& $startSnapshot).Started)
     (Get-Item -LiteralPath $snapLock).LastWriteTime = (Get-Date).AddMinutes(-3)
     Assert-Check 'snapshot: a lock older than 2 minutes is replaced' ((& $startSnapshot).Started -and (Get-Item -LiteralPath $snapLock).LastWriteTime -gt (Get-Date).AddMinutes(-1))
@@ -685,7 +690,7 @@ try {
     }
     try {
         $run = & $runHook
-        Assert-Check 'hook: with no snapshot yet, SessionStart starts one' ($run.Started -and $run.Args -eq "-Export -Auto -BackupDir $hookBackups") "(args '$($run.Args)')"
+        Assert-Check 'hook: with no snapshot yet, SessionStart starts one' ($run.Started -and $run.Args.StartsWith("-Export -Auto -BackupDir $hookBackups -SearchPath ")) "(args '$($run.Args)')"
         Assert-Check 'hook: it still exits 0 with no stdout' ($run.Exit -eq 0 -and -not $run.Stdout)
 
         $recent = Join-Path $hookBackups 'auto-20260101-000000.json'

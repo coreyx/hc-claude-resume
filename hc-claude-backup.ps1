@@ -42,6 +42,11 @@
 .PARAMETER BackupDir
     The backups folder. Default: ~/.hc-claude-resume/backups. The hook passes its own,
     so tests can point both at a temp folder.
+.PARAMETER SearchPath
+    The PATH to find hc and herdr-app on, in place of this process's own.
+    hc-claude-snapshot.ps1 passes its caller's PATH, because a background pwsh started
+    with Start-Process from a Herdr pane's shell can be given a PATH that holds only
+    pwsh's own folders (seen with the Microsoft Store pwsh), with neither program on it.
 
 .EXAMPLE
     pwsh -NoProfile -File hc-claude-backup.ps1 -Export
@@ -56,8 +61,11 @@ param(
     [switch]$All,
     [switch]$WhatIf,
     [string]$ClaudeCommand = 'claude',
-    [string]$BackupDir
+    [string]$BackupDir,
+    [string]$SearchPath
 )
+
+if ($SearchPath) { $env:PATH = $SearchPath }
 
 $script:BackupFormat = 'hc-claude-backup'
 $script:BackupVersion = 1

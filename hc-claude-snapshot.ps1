@@ -127,6 +127,11 @@ function Start-HcAutoSnapshot {
         if (-not (Lock-HcSnapshot -LockPath $lockPath)) { return $false }
         $locked = $true
         $arguments = '-NoProfile -File "{0}" -Export -Auto -BackupDir "{1}"' -f $backupScript, $BackupDir
+        # Started from a Herdr pane's shell, the snapshot can be given a PATH without hc
+        # or herdr-app on it, so it is told this one. A trailing backslash would escape
+        # the closing quote, and a quote can't be part of a Windows path.
+        $searchPath = ([string]$env:PATH -replace '"', '').TrimEnd('\')
+        if ($searchPath) { $arguments += ' -SearchPath "{0}"' -f $searchPath }
         Start-Process -FilePath ([Environment]::ProcessPath) -ArgumentList $arguments -WindowStyle Hidden
         # From here the snapshot owns the lock and removes it when it ends.
         $locked = $false

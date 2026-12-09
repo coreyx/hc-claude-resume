@@ -267,7 +267,7 @@ try {
     $started = Start-HcPaneSnapshot -ScriptRoot $work -BackupDir $fakeBackups -Environment @{ CLAUDECODE = '1' }
     Assert-Check 'pane snapshot: a shell started by Claude starts none' (-not $started -and -not (& $waitForSnapshot 2))
     $started = Start-HcPaneSnapshot -ScriptRoot $work -BackupDir $fakeBackups
-    Assert-Check 'pane snapshot: a pane shell starts one' ($started -and (& $waitForSnapshot) -and (Get-Content -LiteralPath $snapMarker -Raw).Trim() -eq "-Export -Auto -BackupDir $fakeBackups")
+    Assert-Check 'pane snapshot: a pane shell starts one' ($started -and (& $waitForSnapshot) -and (Get-Content -LiteralPath $snapMarker -Raw).Trim().StartsWith("-Export -Auto -BackupDir $fakeBackups -SearchPath "))
     Remove-Item -LiteralPath $snapMarker
     $noHelper = Join-Path $work 'no-helper'
     New-Item -ItemType Directory -Path $noHelper | Out-Null
@@ -344,7 +344,10 @@ try {
     $screen = Wait-ForScreen -Text "FAKE-CLAUDE --resume $idShellCd AT $movedFolder"
     Assert-Check 'resume step runs claude --resume <id> in the folder from the transcript' ($null -ne $screen)
     Assert-Check 'resume step prints the resume notice with the folder' ($null -ne $screen -and $screen.Contains("Resuming Claude session 00000000 in $movedFolder"))
-    Assert-Check 'resume step starts a snapshot from the pane shell' ((& $waitForSnapshot) -and (Get-Content -LiteralPath $snapMarker -Raw).Trim() -eq "-Export -Auto -BackupDir $fakeBackups")
+    $paneSnapArgs = if (& $waitForSnapshot) { (Get-Content -LiteralPath $snapMarker -Raw).Trim() } else { '' }
+    Assert-Check 'resume step starts a snapshot from the pane shell' ($paneSnapArgs.StartsWith("-Export -Auto -BackupDir $fakeBackups -SearchPath "))
+    # A pane shell's own background processes can be given a PATH without hc on it.
+    Assert-Check 'resume step passes on a PATH that has hc on it' ($paneSnapArgs.Contains((Split-Path -Parent (Get-Command hc).Source)))
 
     # Mode 'ask': the step prompts, and the answer decides. Clear-Host keeps an earlier
     # step's output from satisfying the next wait.

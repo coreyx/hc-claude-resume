@@ -788,6 +788,110 @@ function Get-HcTabRestorePlan {
 
 <#
 .SYNOPSIS
+    Returns the folder a backed-up pane's terminal started in: startFolder, else folder.
+
+.DESCRIPTION
+    A backup records where a pane's shell was (folder) and, when that differs, where its
+    terminal started (startFolder). A terminal's starting folder never changes, so that
+    is what a live terminal is compared with to tell it is the same one. Backups made
+    before startFolder existed recorded the starting folder as folder.
+#>
+function Get-HcPaneStartFolder {
+    param([Parameter(Mandatory)]$Pane)
+    $start = if ($Pane -is [System.Collections.IDictionary]) { $Pane['startFolder'] } elseif ($Pane.PSObject.Properties['startFolder']) { $Pane.startFolder } else { $null }
+    if ($start) { return [string]$start }
+    return [string]$Pane.folder
+}
+
+<#
+.SYNOPSIS
+    Matches a backed-up Space's tabs to the tabs of its open Space, each open tab at most once.
+
+.DESCRIPTION
+    Most tabs have no name, so position alone can't be trusted: once a tab is closed,
+    every tab after it moves up one, and a backed-up tab would be matched to the tab
+    that used to follow it. So matching runs in two passes.
+
+    Pass 1 goes through the backed-up tabs in order. Each takes the first open tab, not
+    already taken, found by the first rule that finds one:
+      1. Terminal - the open tab holds the terminal of one of the tab's panes, and that
+         live terminal started in the pane's starting folder (Get-HcPaneStartFolder),
+         which rules out an address given to another terminal.
+      2. Name - the tab's non-empty name equals the open tab's name.
+      3. Running session - the open tab holds a terminal carrying one of the tab's
+         sessions.
+    Pass 2 then gives each unnamed tab still unmatched the open tab at its position,
+    if that one has no name and wasn't taken. Position comes last so it can't take a
+    tab that a later backed-up tab matches by terminal.
+
+.PARAMETER BackupTabs
+    The backed-up Space's tabs, in order.
+.PARAMETER OpenTabs
+    The open Space's tabs from the layout document, in order.
+.PARAMETER Live
+    Address to `hc get` record for the live terminals.
+.PARAMETER Present
+    Session to the address of the live terminal carrying it, from Get-HcPresentSessions.
+
+.OUTPUTS
+    A hashtable from backed-up tab index to open tab index. A tab with no entry has no
+    open tab and is created whole.
+#>
+function Get-HcOpenTabMatches {
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$BackupTabs,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$OpenTabs,
+        [Parameter(Mandatory)][hashtable]$Live,
+        [Parameter(Mandatory)][hashtable]$Present
+    )
+
+    $openTerminals = @(foreach ($openTab in $OpenTabs) {
+        , @(Get-HcOpenTabBlocks -Node $openTab.root | Where-Object { $_.content -and $_.content.terminal } | ForEach-Object { [string]$_.content.terminal })
+    })
+    $rules = @(
+        {
+            param($Tab, [int]$Open)
+            foreach ($pane in @(Get-HcBackupPanes -Node $Tab.root)) {
+                $terminal = if ($pane -is [System.Collections.IDictionary]) { [string]$pane['terminal'] } elseif ($pane.PSObject.Properties['terminal']) { [string]$pane.terminal } else { '' }
+                if (-not $terminal -or $openTerminals[$Open] -notcontains $terminal) { continue }
+                $record = $Live[$terminal]
+                if ($record -and $record.cwd -and (Test-HcSameFolder (Get-HcPaneStartFolder -Pane $pane) ([string]$record.cwd))) { return $true }
+            }
+            return $false
+        }
+        { param($Tab, [int]$Open) [bool]$Tab.name -and [string]$OpenTabs[$Open].name -ceq [string]$Tab.name }
+        {
+            param($Tab, [int]$Open)
+            $running = @(Get-HcBackupPanes -Node $Tab.root | Where-Object { $_.session -and $Present.ContainsKey([string]$_.session) } | ForEach-Object { $Present[[string]$_.session] })
+            return @($running | Where-Object { $openTerminals[$Open] -contains $_ }).Count -gt 0
+        }
+    )
+
+    $targets = @{}
+    $taken = @{}
+    for ($i = 0; $i -lt $BackupTabs.Count; $i++) {
+        foreach ($rule in $rules) {
+            for ($j = 0; $j -lt $OpenTabs.Count; $j++) {
+                if ($taken.ContainsKey($j) -or -not (& $rule $BackupTabs[$i] $j)) { continue }
+                $targets[$i] = $j
+                $taken[$j] = $true
+                break
+            }
+            if ($targets.ContainsKey($i)) { break }
+        }
+    }
+    for ($i = 0; $i -lt $BackupTabs.Count; $i++) {
+        if ($targets.ContainsKey($i) -or $BackupTabs[$i].name) { continue }
+        if ($i -lt $OpenTabs.Count -and -not $taken.ContainsKey($i) -and -not $OpenTabs[$i].name) {
+            $targets[$i] = $i
+            $taken[$i] = $true
+        }
+    }
+    return $targets
+}
+
+<#
+.SYNOPSIS
     Works out what an import would do: which Spaces to create, which open ones to fill in, and which to skip.
 
 .DESCRIPTION
@@ -796,8 +900,9 @@ function Get-HcTabRestorePlan {
       create - no open Space has the same name, folder and machine, or -All is set:
                every tab and pane is rebuilt.
       fill   - an open Space matches and something is missing. A backed-up tab is
-               matched to an open tab by name, an unnamed one by position, or else
-               by holding one of its running sessions. A matched tab gets back only
+               matched to an open tab by its terminals first, then by name, then by
+               a running session, and an unnamed one last by position
+               (Get-HcOpenTabMatches). A matched tab gets back only
                the panes it lost, matched pane by pane (Get-HcTabRestorePlan), each
                placed beside its old neighbor. A tab with no match is rebuilt whole.
       skip   - an open Space matches and nothing is missing.
@@ -857,26 +962,15 @@ function Get-HcClaudeImportPlan {
         }
 
         $openTabs = @($entry.OpenSpace.tabs)
+        $backupTabs = @($space.tabs)
+        $targets = Get-HcOpenTabMatches -BackupTabs $backupTabs -OpenTabs $openTabs -Live $Live -Present $present
         # Every backed-up tab in order, open or about to be created, so created tabs can
         # be moved back to their place among them (Move-HcRestoredTabs).
         $entry.Order = [System.Collections.Generic.List[hashtable]]::new()
-        $tabIndex = 0
-        foreach ($tab in @($space.tabs)) {
+        for ($tabIndex = 0; $tabIndex -lt $backupTabs.Count; $tabIndex++) {
+            $tab = $backupTabs[$tabIndex]
             $panes = @(Get-HcBackupPanes -Node $tab.root)
-            $target = $null
-            if ($tab.name) {
-                $target = $openTabs | Where-Object { [string]$_.name -ceq [string]$tab.name } | Select-Object -First 1
-            } elseif ($tabIndex -lt $openTabs.Count -and -not $openTabs[$tabIndex].name) {
-                $target = $openTabs[$tabIndex]
-            }
-            if (-not $target) {
-                $running = @($panes | Where-Object { $_.session -and $present.ContainsKey([string]$_.session) } | ForEach-Object { $present[[string]$_.session] })
-                $target = $openTabs | Where-Object {
-                    $tabTerminals = @(Get-HcOpenTabBlocks -Node $_.root | ForEach-Object { [string]$_.content.terminal })
-                    @($running | Where-Object { $tabTerminals -contains $_ }).Count -gt 0
-                } | Select-Object -First 1
-            }
-            $tabIndex++
+            $target = if ($targets.ContainsKey($tabIndex)) { $openTabs[$targets[$tabIndex]] } else { $null }
 
             if ($target) {
                 $tabPlan = Get-HcTabRestorePlan -BackupTab $tab -OpenTab $target -Live $Live -Present $present -Machine $machine -ProjectsRoot $ProjectsRoot

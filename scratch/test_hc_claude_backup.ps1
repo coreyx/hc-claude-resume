@@ -399,6 +399,52 @@ try {
     Assert-Check 'names: a matched pane with no name gets the backed-up one, a renamed one keeps its own' ($renames -eq 'p-tna=logs') "(renames $renames)"
     Assert-Check 'names: a restored pane carries its name, and its plan line shows it' ($result.Restore.Count -eq 1 -and $result.Restore[0].Action.Name -eq 'gone' -and (Format-HcPaneAction -Action $result.Restore[0].Action) -eq "shell 'gone' in $folderC")
 
+    Write-Host '# Get-HcOpenTabMatches'
+    # A Space of unnamed tabs: the first holds one shell, the second three shells that
+    # all started in folder A, the middle one named.
+    $tabBackup = {
+        param([object[]]$Tabs)
+        ConvertFrom-TestJson (@{ format = 'hc-claude-backup'; version = 1; spaces = @(@{ name = 'delta'; folder = $folderA; machine = $null; tabs = @($Tabs) }) } | ConvertTo-Json -Depth 30)
+    }
+    $unnamedTab = { param([object[]]$Panes, [string]$Name = '') @{ name = $Name; root = @{ type = 'row'; children = @($Panes) } } }
+    $openDelta = {
+        param([object[]]$Tabs)
+        & $openLayout @(@{ id = 'sp-d'; name = 'delta'; folder = $folderA; tabs = @(
+            for ($i = 0; $i -lt $Tabs.Count; $i++) {
+                @{ id = "tb-d$i"; name = [string]$Tabs[$i].Name; root = @{ id = "tb-d$i"; type = 'row'; children = @(
+                    foreach ($t in $Tabs[$i].T) { @{ id = "p-$t"; type = 'block'; content = @{ terminal = $t } } }
+                ) } }
+            }
+        ) })
+    }
+    $twoTabs = & $tabBackup @(
+        (& $unnamedTab @((& $shellPane $folderA '' 'u1'))),
+        (& $unnamedTab @((& $shellPane $folderA '' 'u2'), (& $shellPane $folderA 'middle' 'u3'), (& $shellPane $folderA '' 'u4')))
+    )
+    $liveA = @{ 'u2' = (& $liveAt $folderA); 'u4' = (& $liveAt $folderA) }
+    # The first tab and the second tab's middle pane are closed.
+    $result = @(Get-HcClaudeImportPlan -Backup $twoTabs -Open (& $openDelta @(@{ T = @('u2', 'u4') })) -Live $liveA -ProjectsRoot $projectsRoot)[0]
+    $restored = @($result.Fills | ForEach-Object { $_.Restore })
+    Assert-Check 'tabs: a lost first tab is created, not matched to the tab that moved into its place' (
+        $result.Tabs.Count -eq 1 -and @($result.Tabs[0].Panes).Count -eq 1 -and $result.Order[0].Create -and $result.Order[1].OpenTab.id -eq 'tb-d0')
+    Assert-Check 'tabs: the open tab, matched by terminal, gets back only its middle pane' ($restored.Count -eq 1 -and $restored[0].Backup.terminal -eq 'u3' -and $restored[0].Action.Name -eq 'middle' -and $restored[0].Anchor.Pane -eq 'p-u2') "(restored $($restored.Count))"
+    $tabMatches = Get-HcOpenTabMatches -BackupTabs @($twoTabs.spaces[0].tabs) -OpenTabs @((& $openDelta @(@{ T = @('u2', 'u4') })).spaces[0].tabs) -Live $liveA -Present @{}
+    Assert-Check 'tabs: position never takes an open tab a later tab matches by terminal' ($tabMatches.Count -eq 1 -and $tabMatches[1] -eq 0)
+    $movedLive = @{ 'u2' = (& $liveAt $folderB); 'u4' = (& $liveAt $folderB) }
+    $tabMatches = Get-HcOpenTabMatches -BackupTabs @($twoTabs.spaces[0].tabs) -OpenTabs @((& $openDelta @(@{ T = @('u2', 'u4') })).spaces[0].tabs) -Live $movedLive -Present @{}
+    Assert-Check 'tabs: a terminal from another folder is no match, so position decides' ($tabMatches.Count -eq 1 -and $tabMatches[0] -eq 0)
+    $sameName = & $tabBackup @((& $unnamedTab @((& $shellPane $folderA)) 'dup'), (& $unnamedTab @((& $shellPane $folderA)) 'dup'))
+    $tabMatches = Get-HcOpenTabMatches -BackupTabs @($sameName.spaces[0].tabs) -OpenTabs @((& $openDelta @(@{ T = @('v1'); Name = 'dup' })).spaces[0].tabs) -Live @{} -Present @{}
+    Assert-Check 'tabs: two backed-up tabs with one name match one open tab once' ($tabMatches.Count -eq 1 -and $tabMatches[0] -eq 0)
+    # A backup from before terminals were kept: name, running session and position, as before.
+    $oldTabs = & $tabBackup @(
+        (& $unnamedTab @((& $shellPane $folderA))),
+        (& $unnamedTab @((& $shellPane $folderA)) 'named'),
+        (& $unnamedTab @((& $sessionPane $folderA $idA)))
+    )
+    $tabMatches = Get-HcOpenTabMatches -BackupTabs @($oldTabs.spaces[0].tabs) -OpenTabs @((& $openDelta @(@{ T = @('w1') }, @{ T = @('w2'); Name = 'named' }, @{ T = @('w3') })).spaces[0].tabs) -Live @{ 'w3' = (& $liveAt $folderA $idA) } -Present @{ $idA = 'w3' }
+    Assert-Check 'tabs: a backup without terminals matches by position, name and session' ($tabMatches.Count -eq 3 -and $tabMatches[0] -eq 0 -and $tabMatches[1] -eq 1 -and $tabMatches[2] -eq 2)
+
     Write-Host '# Read-HcClaudeBackup'
     $badFile = Join-Path $work 'bad.json'
     foreach ($bad in @(@{ Name = 'another format'; Json = '{ "format": "other", "version": 1 }' }, @{ Name = 'a newer version'; Json = '{ "format": "hc-claude-backup", "version": 2 }' }, @{ Name = 'not JSON'; Json = '{ nope' })) {
@@ -604,8 +650,8 @@ try {
     $openFile = Join-Path $work 'open-backup.json'
     @{ format = 'hc-claude-backup'; version = 1; created = '2026-01-02T03:04:05'; spaces = @(
         @{ name = $openName; folder = $liveFolder; machine = $null; tabs = @(
-            @{ name = 'one'; root = @{ type = 'row'; children = @(@{ type = 'pane'; folder = $liveFolder; session = $null; sessionFolder = $null }) } }
-            @{ name = 'two'; root = @{ type = 'row'; children = @(
+            @{ name = ''; root = @{ type = 'row'; children = @(@{ type = 'pane'; folder = $liveFolder; session = $null; sessionFolder = $null }) } }
+            @{ name = ''; root = @{ type = 'row'; children = @(
                 @{ type = 'pane'; folder = $liveFolder; session = $null; sessionFolder = $null }
                 @{ type = 'pane'; name = 'middle'; folder = $liveFolder; session = $null; sessionFolder = $null }
                 @{ type = 'pane'; folder = $liveFolder; session = $null; sessionFolder = $null }
@@ -635,9 +681,11 @@ try {
         $imported = Import-HcClaudeBackup -Path $openFile -ClaudeCommand "& '$fake'" -ProjectsRoot $projectsRoot
         Start-Sleep -Seconds 1
         $doc = & $openSpaceDoc
-        $tabNames = @($doc[0].tabs | ForEach-Object { $_.name }) -join ','
-        Assert-Check 'open: the lost tab comes back in its place' ($tabNames -eq 'one,two') "(tabs $tabNames; $($imported.Lines -join ' | '))"
-        $two = @($doc[0].tabs | Where-Object { $_.name -eq 'two' })[0]
+        # The tabs have no names, so they are told apart by their terminals.
+        $tabTerminals = @($doc[0].tabs | ForEach-Object { @(Get-HcLayoutTerminals -Node $_.root) -join '+' }) -join ','
+        $firstTerminals = if ($doc[0].tabs.Count -eq 2) { @(Get-HcLayoutTerminals -Node $doc[0].tabs[0].root) } else { @() }
+        Assert-Check 'open: the lost unnamed tab comes back in its place, with one new pane' ($doc[0].tabs.Count -eq 2 -and $firstTerminals.Count -eq 1 -and $firstTerminals[0] -notin $openTerminals) "(tabs $tabTerminals; $($imported.Lines -join ' | '))"
+        $two = @($doc[0].tabs)[-1]
         $twoTerminals = @(Get-HcLayoutTerminals -Node $two.root)
         Assert-Check 'open: the lost pane comes back between the other two, with its name' (
             (& $titlesOf $two) -eq '|middle|' -and $twoTerminals[0] -eq $openTerminals[1] -and $twoTerminals[2] -eq $openTerminals[3] -and $twoTerminals[1] -notin $openTerminals) "(titles $(& $titlesOf $two); terminals $($twoTerminals -join ','); lines $($imported.Lines -join ' | '))"

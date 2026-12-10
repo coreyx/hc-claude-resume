@@ -138,7 +138,7 @@ None at this time.
   - In `ConvertTo-HcBackupNode`, write each pane's terminal address as `terminal`. Remove "terminal addresses are not kept" from its help.
   - In `Get-HcTabRestorePlan`, before the name rule, match a shape pane to the unclaimed open pane whose terminal equals its `terminal` and whose `cwd` is the pane's backed-up `folder` (a terminal's starting folder never changes, so this only rules out a reused address). Content panes are unchanged: a missing session still gets a new pane.
   - Keep `terminal` in `Get-HcBackupFingerprint`, so when panes get new addresses (for example after a herdr-core restart, if it assigns new ones), the next snapshot records them and a stale address can't match a different pane.
-- [ ] **TASK-18:** Match open tabs by their terminals first, in `Get-HcClaudeImportPlan`, replacing today's name-then-position-then-session order.
+- [x] **TASK-18:** Match open tabs by their terminals first, in `Get-HcClaudeImportPlan`, replacing today's name-then-position-then-session order.
   - Pass 1, for each backed-up tab in order, takes the first rule that finds an open tab no earlier tab has claimed:
     1. **Terminal:** an open tab holding the terminal of one of the tab's panes, where that live terminal's `cwd` equals the pane's `startFolder` (else `folder`), the same check as TASK-17.
     2. **Name:** a non-empty tab name equal to the open tab's name.

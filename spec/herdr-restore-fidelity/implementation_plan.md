@@ -24,6 +24,9 @@ This makes restoring work like a browser restoring its tabs. A backup restores e
 > So a tab that lost a shell gets it back, and a tab whose panes are all still there gets nothing added, even if a pane has since moved to another folder. This also fixes the bug in the previous spec, where a session that couldn't be resumed added an empty shell pane to an open tab.
 
 > [!IMPORTANT]
+> **Open tabs are matched by their terminals first** (added in revision 2, after manual step 4 found the bug). Most tabs have no name, and an unnamed tab was matched by its position. So after the first tab was closed, the backup's first tab matched the open tab that used to be second, and the import recreated that tab in full (duplicating its panes) while the lost first tab stayed lost. After this change, a backed-up tab is matched to the open tab holding one of its panes' terminals, then by name, then by a running session, and only then by position. Each open tab is matched at most once, and position is tried only after every other rule has had its turn for every tab, so it can't take a tab that a later tab matches by terminal.
+
+> [!IMPORTANT]
 > **A Claude pane with nothing to resume starts a fresh Claude.** When a pane's recorded session has no transcript, it can't be resumed. That happens when Claude was open but nothing had been typed yet, not even a local command. Today such a pane becomes a plain shell and its record is cleared. After this change it starts a new `claude` in the session's folder:
 > - **Automatic resume:** `all` mode starts it straight away. `ask` mode asks `Start a new Claude session in <folder>? (session 1a2b3c4d had no conversation to resume) [Y/n]`, and answering `n` leaves a shell and forgets the session. `off` does nothing, as now.
 > - **Import:** the restored pane runs `claude` in that folder.
@@ -40,7 +43,10 @@ This makes restoring work like a browser restoring its tabs. A backup restores e
 > Every trigger goes through the same check, so there's still at most one snapshot per `snapshotMinutes`, and a change made within that window is saved at the next trigger after it. After a herdr-core restart, every recovered pane's shell starts at once. A lock file lets only one of them start the snapshot.
 
 > [!NOTE]
-> **Backups record each pane's terminal.** Herdr reports only the folder a terminal *started* in, not where its shell is now, and panes split in one tab usually start in the same folder. So folder and order alone can't tell which of several panes was closed. Each pane in a backup now gets an optional `terminal` field, its terminal address (such as `t1x`), and matching checks it first. While Herdr keeps running, that identifies every pane exactly. It isn't verified yet whether herdr-core keeps terminal addresses across a stop and start. In case an address is ever given to a different terminal, a terminal match also needs the open terminal's starting folder to equal the pane's backed-up folder, which is always true of the same terminal. Without a terminal match, matching falls back to name, folder and order. The format stays version 1.
+> **Backups record each pane's current folder** (added in revision 2). `hc get` reports two folders for a terminal: `cwd`, the folder it *started* in, and `foreground.cwd`, the folder of the program in front, which follows a shell's `Set-Location` (checked live). Until now backups saved `cwd`, so a pane restored to a shell's starting folder, not to where it was. After this change a pane's `folder` is `foreground.cwd` when Herdr reports one, otherwise `cwd`. When the two differ, the pane also gets an optional `startFolder` with `cwd`, which the terminal match below compares (a terminal's starting folder never changes). Folder matching compares against an open pane's current folder too. The format stays version 1: older backups have no `startFolder`, and their `folder` is the starting folder, as before.
+
+> [!NOTE]
+> **Backups record each pane's terminal.** Panes split in one tab usually start in the same folder. So folder and order alone can't tell which of several panes was closed. Each pane in a backup now gets an optional `terminal` field, its terminal address (such as `t1x`), and matching checks it first. While Herdr keeps running, that identifies every pane exactly. It isn't verified yet whether herdr-core keeps terminal addresses across a stop and start. In case an address is ever given to a different terminal, a terminal match also needs the open terminal's starting folder to equal the pane's backed-up starting folder (`startFolder`, else `folder`), which is always true of the same terminal. Without a terminal match, matching falls back to name, folder and order. The format stays version 1.
 
 > [!NOTE]
 > **The snapshot code moves into its own small script,** `hc-claude-snapshot.ps1`, which both the hook and the profile step load. The hook can't load the backup script, because that would run the resume step. The installer copies it with the other three.
@@ -126,12 +132,38 @@ None at this time.
     - `Before`: `$true` when the anchor came after it in the backup.
 
     The anchor is the nearest sibling in the same `row` or `column` that is a single pane and is already matched or restored. Preceding siblings are tried first, then following ones. Without one, the anchor is the tab's last open pane, going `right`.
-  - A tab matched by name, position or running session, as today, uses this. A tab with no match is still created whole.
+  - A tab matched to an open tab (by TASK-18's rules) uses this. A tab with no match is still created whole.
   - `Fills` entries change from `{OpenTab, Panes}` to `{OpenTab, Restore}`. `Format-HcClaudeImportPlan` lists each restored pane with where it goes, e.g. `shell in <folder>, right of <neighbor's folder>`.
 - [x] **TASK-17:** Match shape panes by terminal first.
   - In `ConvertTo-HcBackupNode`, write each pane's terminal address as `terminal`. Remove "terminal addresses are not kept" from its help.
   - In `Get-HcTabRestorePlan`, before the name rule, match a shape pane to the unclaimed open pane whose terminal equals its `terminal` and whose `cwd` is the pane's backed-up `folder` (a terminal's starting folder never changes, so this only rules out a reused address). Content panes are unchanged: a missing session still gets a new pane.
   - Keep `terminal` in `Get-HcBackupFingerprint`, so when panes get new addresses (for example after a herdr-core restart, if it assigns new ones), the next snapshot records them and a stale address can't match a different pane.
+- [ ] **TASK-18:** Match open tabs by their terminals first, in `Get-HcClaudeImportPlan`, replacing today's name-then-position-then-session order.
+  - Pass 1, for each backed-up tab in order, takes the first rule that finds an open tab no earlier tab has claimed:
+    1. **Terminal:** an open tab holding the terminal of one of the tab's panes, where that live terminal's `cwd` equals the pane's `startFolder` (else `folder`), the same check as TASK-17.
+    2. **Name:** a non-empty tab name equal to the open tab's name.
+    3. **Running session:** an open tab holding a terminal that carries one of the tab's present sessions, as today.
+  - Pass 2, for each tab still unmatched: the open tab at the same position, if it has no name and is unclaimed, as today.
+  - A tab unmatched after both passes is created whole, and `Order` keeps the backup's tab order, so TASK-10 moves it to its place.
+  - Tests (`scratch/test_hc_claude_backup.ps1`):
+    - Synthetic: two unnamed tabs, the second with three shells. With the first tab and the second tab's middle pane closed, the plan creates the first tab and adds only the middle pane to the open tab.
+    - Synthetic: position never takes an open tab that a later backed-up tab matches by terminal, and two backed-up tabs with the same name don't both match one open tab.
+    - Synthetic: a backup without `terminal` fields still matches by name, session and position, as before.
+    - Live (section 6b): the throwaway Space's tabs are left unnamed, so the import has to match them by terminal; tab order is checked by terminals instead of names.
+
+#### [MODIFY] `hc-claude-backup.ps1` (current folders)
+- [ ] **TASK-19:** Record each pane's current folder, and match on it.
+  - In `ConvertTo-HcBackupNode`, set the pane's `folder` to the terminal record's `foreground.cwd` when it's non-empty, otherwise `cwd`, as now. When `foreground.cwd` is used and differs from `cwd` (`Test-HcSameFolder`), also write `startFolder` = `cwd`, right after `folder`. A pane whose two folders agree gets no `startFolder`, so its shape doesn't change.
+  - A Claude pane's session folders are unchanged: `sessionFolder` still comes from the transcript or the `claude.cwd` label.
+  - In `Get-HcTabRestorePlan`, open panes also carry their current folder (`foreground.cwd`, else `cwd`):
+    - The terminal rule (TASK-17) compares the open terminal's `cwd` against the pane's `startFolder`, else its `folder`.
+    - The folder rule compares the backed-up `folder` against the open pane's current folder.
+    - The placement line's neighbor folder is the neighbor's current folder.
+  - Panes created by an import still start in Herdr's default folder and are sent to their folder with `Set-Location`. Since the next snapshot reads `foreground.cwd`, it now records that folder, not the default one.
+  - Tests (`scratch/test_hc_claude_backup.ps1`):
+    - Synthetic: a record whose `foreground.cwd` differs gives that `folder` and a `startFolder`; one where they agree, or with no `foreground`, gives no `startFolder`.
+    - Synthetic: the terminal rule uses `startFolder`; a pane that moved after the backup still matches its terminal; the folder rule uses the open pane's current folder.
+    - Live: in the throwaway Space, a pane whose shell ran `Set-Location` is exported with that folder and the starting one as `startFolder`.
 - [x] **TASK-9:** Place restored panes in `Import-HcClaudeBackup`.
   - Split each anchor with `pane.split --direction <d> --pane <anchor>`.
   - When `Before` is set, run `pane.swap --pane <new> --target <anchor>`, so the new pane sits before its neighbor.
@@ -184,6 +216,10 @@ None at this time.
   - the new script in the install list.
 
   Also update the help headers of the changed scripts.
+- [ ] **TASK-20:** Update `README.md`, the help headers and the walkthrough for revision 2:
+  - "Backup and restore": tabs are matched by their terminals first, and panes are restored to the folder their shell was in, not the one it started in;
+  - `hc-claude-backup.ps1`'s help: the same, plus `startFolder`;
+  - `walkthrough.md`: the revision's tasks, the `-SearchPath` fix (`ca548bb`), the manual steps already run and their results, and the starting-folder follow-up removed.
 
 ## Verification Plan
 
@@ -231,6 +267,8 @@ None at this time.
    - The Space is closed afterwards, and its terminals are gone.
 10. **Installer.** It copies `hc-claude-snapshot.ps1`, and uninstall removes it with the rest.
 11. **Regression:** every existing check in both scripts still passes, with the fill checks updated to the new shape.
+12. **Tab matching** (TASK-18): the cases listed under the task, synthetic and live. The live import of item 9 uses unnamed tabs.
+13. **Current folders** (TASK-19): the cases listed under the task, synthetic and live.
 
 ### Manual Verification
 1. **Reinstall.** Run `pwsh -NoProfile -File install.ps1`. `~/.claude/hooks/hc-claude-resume/` should now hold `hc-claude-snapshot.ps1`.
@@ -249,5 +287,6 @@ None at this time.
    pwsh -NoProfile -File ~/.claude/hooks/hc-claude-resume/hc-claude-backup.ps1 -Import ~/.hc-claude-resume/backups/fidelity-test.json
    ```
 
-   The first tab should come back as the first tab, with the pane named `middle` between the other two. Running the import again should change nothing.
+   The first tab should come back as the first tab, with the pane named `middle` between the other two. Running the import again should change nothing. Leave the tabs unnamed: that's the case revision 2 fixes.
+6. **Current folder** (revision 2). In a pane, `Set-Location` to another folder, then take a manual backup. That pane's `folder` in the file should be the new folder, with its starting folder as `startFolder`.
 5. **Fresh Claude** (during the deferred stop/start test). In a pane, start `claude` and type nothing. Stop and start herdr-core. In `ask` mode, that pane should ask `Start a new Claude session in <folder>?`, and answering Enter should start a new Claude there.

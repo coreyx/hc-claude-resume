@@ -152,7 +152,7 @@ None at this time.
     - Live (section 6b): the throwaway Space's tabs are left unnamed, so the import has to match them by terminal; tab order is checked by terminals instead of names.
 
 #### [MODIFY] `hc-claude-backup.ps1` (current folders)
-- [ ] **TASK-19:** Record each pane's current folder, and match on it.
+- [x] **TASK-19:** Record each pane's current folder, and match on it.
   - In `ConvertTo-HcBackupNode`, set the pane's `folder` to the terminal record's `foreground.cwd` when it's non-empty, otherwise `cwd`, as now. When `foreground.cwd` is used and differs from `cwd` (`Test-HcSameFolder`), also write `startFolder` = `cwd`, right after `folder`. A pane whose two folders agree gets no `startFolder`, so its shape doesn't change.
   - A Claude pane's session folders are unchanged: `sessionFolder` still comes from the transcript or the `claude.cwd` label.
   - In `Get-HcTabRestorePlan`, open panes also carry their current folder (`foreground.cwd`, else `cwd`):

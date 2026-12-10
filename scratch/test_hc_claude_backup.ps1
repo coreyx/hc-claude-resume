@@ -124,6 +124,23 @@ try {
     $moved.spaces[0].tabs[0].root.children[0].terminal = 't99'
     Assert-Check 'backup: a pane on a new terminal changes the fingerprint' ((Get-HcBackupFingerprint -Backup $moved) -ne (Get-HcBackupFingerprint -Backup $backup))
 
+    # A shell that ran Set-Location: hc reports where it started as cwd, and where it is
+    # now as foreground.cwd.
+    $block = ConvertFrom-TestJson (@{ id = 'pf'; type = 'block'; content = @{ terminal = 'tf' } } | ConvertTo-Json)
+    $folderPane = {
+        param($Record)
+        ConvertTo-HcBackupNode -Node $block -Terminals @{ 'tf' = (ConvertFrom-TestJson ($Record | ConvertTo-Json)) } -SpaceFolder $folderA -ProjectsRoot $projectsRoot
+    }
+    $pane = & $folderPane @{ cwd = $folderA; foreground = @{ cwd = $folderB } }
+    Assert-Check 'folders: a shell that moved is saved where it is, with startFolder where it started' (
+        $pane.folder -eq $folderB -and $pane.startFolder -eq $folderA -and (@($pane.Keys) -join ',') -eq 'type,folder,startFolder,terminal,session,sessionFolder') "(keys $(@($pane.Keys) -join ','))"
+    $pane = & $folderPane @{ cwd = $folderA; foreground = @{ cwd = ($folderA.ToUpper() + '\') } }
+    Assert-Check 'folders: a shell still in its starting folder gets no startFolder' (-not $pane.Contains('startFolder'))
+    $pane = & $folderPane @{ cwd = $folderA }
+    Assert-Check 'folders: a record with no foreground keeps cwd and gets no startFolder' ($pane.folder -eq $folderA -and -not $pane.Contains('startFolder'))
+    $pane = & $folderPane @{ cwd = $folderA; foreground = @{ cwd = $folderB }; labels = @{ 'claude.session' = '00000000-0000-4000-8000-0000000000f1' } }
+    Assert-Check 'folders: a session pane with no folder label keeps its starting folder as sessionFolder' ($pane.sessionFolder -eq $folderA -and $pane.folder -eq $folderB)
+
     # --- 2. Settings ---------------------------------------------------------------
     Write-Host '# Get-HcClaudeBackupSettings'
     $configPath = Join-Path $work 'config.json'
@@ -398,6 +415,19 @@ try {
     $renames = @($result.Renames | ForEach-Object { "$($_.Pane)=$($_.Name)" }) -join ','
     Assert-Check 'names: a matched pane with no name gets the backed-up one, a renamed one keeps its own' ($renames -eq 'p-tna=logs') "(renames $renames)"
     Assert-Check 'names: a restored pane carries its name, and its plan line shows it' ($result.Restore.Count -eq 1 -and $result.Restore[0].Action.Name -eq 'gone' -and (Format-HcPaneAction -Action $result.Restore[0].Action) -eq "shell 'gone' in $folderC")
+
+    # Current folders: a live shell that moved reports its new folder as foreground.cwd.
+    $liveMoved = { param([string]$Cwd, [string]$Now) ConvertFrom-TestJson (@{ state = 'live'; cwd = $Cwd; foreground = @{ cwd = $Now }; labels = @{} } | ConvertTo-Json) }
+    $movedPane = & $shellPane $folderB '' 'tmv'
+    $movedPane.startFolder = $folderA
+    $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $shellPane $folderC '' 'tst'), $movedPane) }) (& $openTab @(@{ T = 'tst' }, @{ T = 'tmv' })) @{ 'tst' = (& $liveAt $folderC); 'tmv' = (& $liveMoved $folderA $folderC) }
+    $pairs = @($result.Matched | ForEach-Object { "$([string]$_.Backup.terminal)=$($_.Open.Terminal)" }) -join ','
+    Assert-Check 'folders: the terminal rule compares startFolder, and a pane that moved since still matches its terminal' ($result.Restore.Count -eq 0 -and $pairs -eq 'tst=tst,tmv=tmv') "(pairs $pairs)"
+    $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $shellPane $folderA), (& $shellPane $folderB)) }) (& $openTab @(@{ T = 'tfa' }, @{ T = 'tfb' })) @{ 'tfa' = (& $liveMoved $folderA $folderB); 'tfb' = (& $liveMoved $folderB $folderA) }
+    $pairs = @($result.Matched | ForEach-Object { "$([string]$_.Backup.folder)=$($_.Open.Terminal)" }) -join ','
+    Assert-Check 'folders: the folder rule compares where an open shell is now' ($pairs -eq "$folderA=tfb,$folderB=tfa") "(pairs $pairs)"
+    $result = & $tabPlan (& $backupTab @{ type = 'row'; children = @((& $shellPane $folderA), (& $shellPane $folderB)) }) (& $openTab @(@{ T = 'tfx' })) @{ 'tfx' = (& $liveMoved $folderC $folderA) }
+    Assert-Check 'folders: a restored pane''s plan line names its neighbor''s current folder' ($result.Restore.Count -eq 1 -and (Format-HcPanePlacement -Entry $result.Restore[0]) -eq "right of $folderA")
 
     Write-Host '# Get-HcOpenTabMatches'
     # A Space of unnamed tabs: the first holds one shell, the second three shells that
@@ -692,6 +722,23 @@ try {
 
         $again = Import-HcClaudeBackup -Path $openFile -ClaudeCommand "& '$fake'" -ProjectsRoot $projectsRoot -WhatIf
         Assert-Check 'open: a second import adds nothing' (@($again.Plan)[0].Action -eq 'skip') "(lines $($again.Lines -join ' | '))"
+
+        # A shell that moves with Set-Location is backed up where it is now.
+        $movedFolder = Join-Path $liveFolder 'moved-here'
+        New-Item -ItemType Directory -Force -Path $movedFolder | Out-Null
+        $mover = $twoTerminals[0]
+        $startedIn = [string]((hc get $mover --json 2>$null | Out-String) | ConvertFrom-Json).cwd
+        & $script:InvokeHc @('send', $mover, "Set-Location -LiteralPath '$movedFolder'") 2>$null | Out-Null
+        $deadline = (Get-Date).AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 300
+            $nowFolder = Get-HcTerminalFolder -Record ((hc get $mover --json 2>$null | Out-String) | ConvertFrom-Json)
+        } while (-not (Test-HcSameFolder $nowFolder $movedFolder) -and (Get-Date) -lt $deadline)
+        $layoutNow = [pscustomobject]@{ spaces = @(& $openSpaceDoc) }
+        $exported = ConvertTo-HcClaudeBackup -Layout $layoutNow -Terminals (Get-HcTerminalRecords -Layout $layoutNow) -ProjectsRoot $projectsRoot
+        $moverPane = @($exported.spaces[0].tabs | ForEach-Object { Get-HcBackupPanes -Node $_.root } | Where-Object { $_.terminal -eq $mover })[0]
+        Assert-Check 'live folders: a shell that ran Set-Location is saved there, with its starting folder as startFolder' (
+            $moverPane -and (Test-HcSameFolder $moverPane.folder $movedFolder) -and $moverPane.Contains('startFolder') -and (Test-HcSameFolder $moverPane.startFolder $startedIn)) "(folder $($moverPane.folder); startFolder $($moverPane.startFolder); started in $startedIn)"
     } finally {
         $openSpace = @((Invoke-HcHerdrAppCommand -Arguments @('ls')).spaces | Where-Object { $_.name -eq $openName })
         $openTerminals = @($openTerminals) + @($openSpace | ForEach-Object { $_.tabs } | ForEach-Object { $_.terminals } | ForEach-Object { [string]$_.terminal })

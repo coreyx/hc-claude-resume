@@ -155,6 +155,26 @@ function Get-HcTerminalRecords {
 
 <#
 .SYNOPSIS
+    Returns the folder a terminal's shell is in now, from its `hc get` record.
+
+.DESCRIPTION
+    `hc get` reports two folders: cwd, where the terminal started, and foreground.cwd,
+    the folder of the program in front, which follows a shell's Set-Location. The
+    current one is foreground.cwd when Herdr reports it, otherwise cwd.
+
+.OUTPUTS
+    The folder, or '' when the record has neither.
+#>
+function Get-HcTerminalFolder {
+    param($Record)
+    if (-not $Record) { return '' }
+    $foreground = if ($Record.PSObject.Properties['foreground'] -and $Record.foreground -and $Record.foreground.PSObject.Properties['cwd']) { [string]$Record.foreground.cwd } else { '' }
+    if ($foreground) { return $foreground }
+    return [string]$Record.cwd
+}
+
+<#
+.SYNOPSIS
     Returns a Space's machine, or $null for a Space on this computer.
 #>
 function Get-HcSpaceMachine {
@@ -171,7 +191,9 @@ function Get-HcSpaceMachine {
 
 .DESCRIPTION
     Containers keep their type and children. A block that shows a terminal becomes a
-    pane: its folder, its name (the block's title, set with Rename in the pane's
+    pane: its folder (where its shell is now, Get-HcTerminalFolder; when that isn't
+    where the terminal started, the starting folder is kept too, as startFolder), its
+    name (the block's title, set with Rename in the pane's
     right-click menu; left out when the pane has none) and, when its terminal records
     one, its Claude session. Names are part of the backup's content, so renaming a pane
     makes the next automatic snapshot count as a change. Blocks
@@ -200,14 +222,22 @@ function ConvertTo-HcBackupNode {
         $title = if ($Node.PSObject.Properties['title']) { [string]$Node.title } else { '' }
         if ($title) { $pane.Insert(1, 'name', $title) }
         if (-not $record) { return $pane }
-        if (-not [string]::IsNullOrEmpty([string]$record.cwd)) { $pane.folder = [string]$record.cwd }
+        $startFolder = [string]$record.cwd
+        if ($startFolder) { $pane.folder = $startFolder }
+        $current = Get-HcTerminalFolder -Record $record
+        if ($current) {
+            $pane.folder = $current
+            if ($startFolder -and -not (Test-HcSameFolder $current $startFolder)) {
+                $pane.Insert([array]::IndexOf(@($pane.Keys), 'folder') + 1, 'startFolder', $startFolder)
+            }
+        }
 
         $labels = $record.labels
         $sessionId = if ($labels) { [string]$labels.'claude.session' } else { '' }
         if ($sessionId -notmatch '^[0-9a-fA-F-]{36}$') { return $pane }
         $labelCwd = [string]$labels.'claude.cwd'
         $pane.session = $sessionId
-        $pane.sessionFolder = if ($labelCwd) { $labelCwd } else { $pane.folder }
+        $pane.sessionFolder = if ($labelCwd) { $labelCwd } elseif ($startFolder) { $startFolder } else { $pane.folder }
         # A local session's own folder comes from its transcript, as the resume step finds
         # it, so a session moved with /cd is restored where it was. A remote session's
         # transcript is on the other machine, so its label is used.
@@ -636,11 +666,12 @@ function Get-HcBackupPaneSlots {
        then by folder, then the rest in tree order. Only shape panes left without a
        match are restored.
 
-    Herdr reports the folder a terminal started in, not where its shell is now, and
-    panes split in one tab usually start in the same folder, so the terminal is the
-    clue that tells them apart. A terminal match also needs the open terminal's folder
-    to equal the backed-up one: the same terminal always passes, since its starting
-    folder never changes, so this only rules out an address given to another terminal.
+    Panes split in one tab usually start in the same folder, so the terminal is the
+    clue that tells them apart. A terminal match also needs the open terminal's
+    starting folder to equal the backed-up one (Get-HcPaneStartFolder): the same
+    terminal always passes, since its starting folder never changes, even after its
+    shell moves, so this only rules out an address given to another terminal. The
+    folder rule compares where the shells are now (Get-HcTerminalFolder).
 
     A restored pane goes beside its nearest backed-up sibling in the same row or
     column that is a single pane and is already matched or restored, preceding
@@ -670,7 +701,8 @@ function Get-HcBackupPaneSlots {
                 pane id> } or @{ Restore = <index of an earlier entry> }), Direction
                 ('right' | 'down'), Before (bool) and AnchorFolder (the neighbor's
                 folder, for the plan's lines).
-      Matched - one entry per matched pane: Backup and Open (Id, Title, Terminal, Cwd, Session).
+      Matched - one entry per matched pane: Backup and Open (Id, Title, Terminal, Cwd (the
+                folder its terminal started in), Folder (where its shell is now), Session).
       Renames - matched open panes with no name whose backed-up pane has one: Pane (the
                 open pane id), Name and Folder. A pane named differently since keeps
                 its name.
@@ -694,6 +726,7 @@ function Get-HcTabRestorePlan {
         @{
             Id = [string]$block.id; Title = $title; Terminal = $terminal
             Cwd = if ($record) { [string]$record.cwd } else { '' }
+            Folder = Get-HcTerminalFolder -Record $record
             Session = if ($record -and $record.labels) { [string]$record.labels.'claude.session' } else { '' }
         }
     })
@@ -718,9 +751,9 @@ function Get-HcTabRestorePlan {
 
     # Shape panes: by terminal, then by name, then by folder, then the rest in order.
     $rules = @(
-        { param($Pane, $Candidate) $terminal = if ($Pane.PSObject.Properties['terminal']) { [string]$Pane.terminal } else { '' }; $terminal -and $terminal -eq $Candidate.Terminal -and $Candidate.Cwd -and (Test-HcSameFolder ([string]$Pane.folder) $Candidate.Cwd) }
+        { param($Pane, $Candidate) $terminal = if ($Pane.PSObject.Properties['terminal']) { [string]$Pane.terminal } else { '' }; $terminal -and $terminal -eq $Candidate.Terminal -and $Candidate.Cwd -and (Test-HcSameFolder (Get-HcPaneStartFolder -Pane $Pane) $Candidate.Cwd) }
         { param($Pane, $Candidate) $name = if ($Pane.PSObject.Properties['name']) { [string]$Pane.name } else { '' }; $name -and $name -ceq $Candidate.Title }
-        { param($Pane, $Candidate) $Candidate.Cwd -and (Test-HcSameFolder ([string]$Pane.folder) $Candidate.Cwd) }
+        { param($Pane, $Candidate) $Candidate.Folder -and (Test-HcSameFolder ([string]$Pane.folder) $Candidate.Folder) }
         { param($Pane, $Candidate) $true }
     )
     foreach ($rule in $rules) {
@@ -735,9 +768,9 @@ function Get-HcTabRestorePlan {
     $restore = [System.Collections.Generic.List[hashtable]]::new()
     $restoreIndex = @{}
     $lastBlock = if ($blocks.Count -gt 0) { $blocks[-1] } else { $null }
-    $lastBlockFolder = if ($lastBlock -and $lastBlock.content -and $lastBlock.content.terminal -and $Live[[string]$lastBlock.content.terminal]) { [string]$Live[[string]$lastBlock.content.terminal].cwd } else { '' }
+    $lastBlockFolder = if ($lastBlock -and $lastBlock.content -and $lastBlock.content.terminal -and $Live[[string]$lastBlock.content.terminal]) { Get-HcTerminalFolder -Record $Live[[string]$lastBlock.content.terminal] } else { '' }
     $tail = if ($lastBlock) { @{ Anchor = @{ Pane = [string]$lastBlock.id }; Folder = $lastBlockFolder } } else { $null }
-    $folderOf = { param([int]$Index) if ($matchedTo.ContainsKey($Index)) { $matchedTo[$Index].Cwd } else { $restore[$restoreIndex[$Index]].Action.Folder } }
+    $folderOf = { param([int]$Index) if ($matchedTo.ContainsKey($Index)) { $matchedTo[$Index].Folder } else { $restore[$restoreIndex[$Index]].Action.Folder } }
 
     for ($i = 0; $i -lt $slots.Count; $i++) {
         if (-not $restoreSlot.ContainsKey($i)) { continue }
@@ -781,7 +814,7 @@ function Get-HcTabRestorePlan {
     $matched = @(foreach ($i in ($matchedTo.Keys | Sort-Object)) { @{ Backup = $slots[$i].Pane; Open = $matchedTo[$i] } })
     $renames = @(foreach ($pair in $matched) {
         $name = if ($pair.Backup.PSObject.Properties['name']) { [string]$pair.Backup.name } else { '' }
-        if ($name -and -not $pair.Open.Title) { @{ Pane = $pair.Open.Id; Name = $name; Folder = $pair.Open.Cwd } }
+        if ($name -and -not $pair.Open.Title) { @{ Pane = $pair.Open.Id; Name = $name; Folder = $pair.Open.Folder } }
     })
     return @{ Restore = $restore; Matched = $matched; Renames = $renames }
 }

@@ -30,9 +30,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Recovered panes now ask before resuming, by default. Run `install.ps1 -Mode all` to resume without asking.
 - The resume notice names the mode and no longer mentions `HC_CLAUDE_RESUME=0`, which still forces `off`.
 - An import into an open tab now matches its panes one by one: by running session, then terminal, name, folder and order. Lost shells and blank Claude panes come back, and panes still open are never added twice. Each restored pane goes beside its old neighbor, split the same way, rather than at the right of the tab.
+- Backups record the folder each pane's shell is in now, which follows `cd` and `Set-Location`, not just the folder its terminal started in. That starting folder is kept as `startFolder` when the two differ. A restored pane goes back to where its shell was.
 
 ### Fixed
 - An import no longer adds an empty shell pane to an open tab for a session that can't be resumed.
+- An import into an open Space no longer mistakes an unnamed tab for the one that moved into its place. Tabs are matched by the terminals they still show, then by name, then by a running session, and by position only after that. Before, closing a Space's first tab and importing recreated the second tab in full and never brought the first one back.
+- Automatic snapshots started from a pane's shell can find `hc` again. With the Microsoft Store pwsh, a background process started there could get a `PATH` without it, so the snapshot failed.
 - A session moved with `/cd` is resumed instead of dropped. The resume step finds the transcript by session id, in whichever project folder holds it, and resumes in the session's folder as the transcript records it.
 - A session whose Claude ran commands in a subfolder resumes in the session's folder, not the subfolder.
 - The hook no longer records the transcript path (`claude.transcript`), which could go stale after `/cd` or name a file that never existed. It blanks the label instead.

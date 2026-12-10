@@ -216,7 +216,7 @@ None at this time.
   - the new script in the install list.
 
   Also update the help headers of the changed scripts.
-- [ ] **TASK-20:** Update `README.md`, the help headers and the walkthrough for revision 2:
+- [x] **TASK-20:** Update `README.md`, the help headers and the walkthrough for revision 2:
   - "Backup and restore": tabs are matched by their terminals first, and panes are restored to the folder their shell was in, not the one it started in;
   - `hc-claude-backup.ps1`'s help: the same, plus `startFolder`;
   - `walkthrough.md`: the revision's tasks, the `-SearchPath` fix (`ca548bb`), the manual steps already run and their results, and the starting-folder follow-up removed.

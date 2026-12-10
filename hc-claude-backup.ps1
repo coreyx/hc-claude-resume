@@ -7,13 +7,15 @@
     own state is partly or wholly lost.
 
     -Export writes a backup file: every Herdr Space, its tabs and panes, each pane's
-    folder, terminal and name, and the Claude session it holds. -Export -Auto is the
+    folder (where its shell is, plus startFolder, where its terminal started, when the
+    two differ), terminal and name, and the Claude session it holds. -Export -Auto is the
     automatic snapshot that hc-claude-snapshot.ps1 starts in the background as
     sessions start and end and as pane shells start; it is throttled and pruned by
     the settings in config.json beside this script.
 
     -Import rebuilds what is missing from the Herdr window: Spaces that are gone,
-    tabs that are gone (put back in their place), and, in open tabs, the panes that
+    tabs that are gone (put back in their place; open tabs are matched by their
+    terminals first, since most have no name), and, in open tabs, the panes that
     are gone, matched pane by pane and placed beside their old neighbors, with their
     names. A pane whose session has no transcript gets a new Claude session. -WhatIf
     shows the plan without changing anything; -All recreates every Space in full.

@@ -118,7 +118,7 @@ The automatic resume depends on herdr-core bringing your terminals back with the
 
 A backup is a JSON file with every Space in the Herdr window: its name, folder and machine, its tabs in order with their names, and each tab's panes as they're split. For each pane it keeps:
 
-- the folder its terminal started in;
+- the folder its shell is in, which follows `cd` and `Set-Location`, and, when that's not where its terminal started, the starting folder too;
 - its terminal's address, such as `t1x`, which tells apart panes that started in the same folder;
 - its name, if you gave it one. To name a pane, right-click inside it and choose **Rename** (Shift+right-click if the pane's program takes right-clicks);
 - when Claude was running there, the session id and the session's folder.
@@ -157,14 +157,16 @@ For each Space in the backup, the preview says what it would do, and how many of
 
 - **create**: no open Space has the same name, folder and machine, so the Space is created with all its tabs and panes.
 - **fill**: the Space is open, but something is missing. A missing tab is created whole and moved back to its place among the Space's tabs. In a tab that's open, only the panes it lost come back (see below).
+
+Most tabs have no name, so an open tab is matched to a backed-up one by the terminals it still shows, then by name, then by a running session, and only then by its position. Each open tab is matched once. So closing a Space's first tab brings that tab back, instead of filling the tab that moved into its place.
 - **skip**: the Space is open and nothing is missing.
 
-Then run the same command without `-WhatIf` to do it. New Spaces and tabs are created without switching your view to them. Each new pane changes to its folder and gets its name back, and a pane with a session runs `claude --resume <id>` in the session's folder.
+Then run the same command without `-WhatIf` to do it. New Spaces and tabs are created without switching your view to them. Each new pane changes to the folder its shell was in and gets its name back, and a pane with a session runs `claude --resume <id>` in the session's folder.
 
 In a tab that's open, the panes are matched one by one, so a pane that's still there is never added twice:
 
 - **A pane with a conversation** (a session with a transcript, or any remote session) comes back if no live terminal carries its session.
-- **A pane without one** (a shell, or a Claude pane with nothing typed yet) is matched to the tab's other panes: first by its terminal, then by its name, then by its folder, then by order. Only the ones left over come back, a Claude pane as a new Claude session and a shell as a shell.
+- **A pane without one** (a shell, or a Claude pane with nothing typed yet) is matched to the tab's other panes: first by its terminal, then by its name, then by the folder its shell is in now, then by order. Only the ones left over come back, a Claude pane as a new Claude session and a shell as a shell.
 - **Placement:** a restored pane goes beside its old neighbor, split the same way: right of it in a row, below it in a column, swapped to come first if it came first before. With no neighbor left in its row or column, it goes at the right of the tab. Herdr gives it its default size.
 - **Names:** a pane that's still there but has no name gets its old name back. A pane you've renamed since keeps the name you gave it.
 

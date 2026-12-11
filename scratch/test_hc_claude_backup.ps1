@@ -490,6 +490,52 @@ try {
     $line = @(Format-HcClaudeImportPlan -Plan $result)[-1]
     Assert-Check 'plan: a Space on a machine that isn''t added is skipped, saying so' ($result[2].Action -eq 'unavailable' -and $line -eq "Space 'remote' in /srv/app on box: skip: box isn't added (hc machine ls)" -and $result[0].Action -eq 'create') "(got $line)"
 
+    Write-Host '# Get-HcRemoteSessionInfo'
+    # A stand-in for `hc exec --on`: records the argv and answers as the Linux --check does.
+    $idBlank = '00000000-0000-4000-8000-0000000000b1'
+    $remoteArgv = $null
+    $remoteAnswer = @("$idRemote`t/home/u/.claude/projects/-srv-app/$idRemote.jsonl`t/srv/app/moved", "$idBlank`tnone`t", 'stray line', "11111111-1111-4111-8111-111111111111`tnone`t")
+    $remoteExit = 0
+    $savedRemote = $script:InvokeHcRemote
+    $script:InvokeHcRemote = { param([string]$Machine, [string[]]$Argv) $script:remoteArgv = @($Machine) + $Argv; $global:LASTEXITCODE = $remoteExit; $remoteAnswer }
+    try {
+        $info = Get-HcRemoteSessionInfo -Machine 'box' -SessionIds @($idRemote, $idBlank, $idRemote, 'not-an-id')
+        Assert-Check 'check: one hc exec with the script, --check and each well-formed id once' (($script:remoteArgv -join ' ') -eq "box bash .claude/hooks/hc-claude-resume/hc-claude-resume.sh --check $idRemote $idBlank") "(got $($script:remoteArgv -join ' '))"
+        Assert-Check 'check: each line gives the transcript (or none) and the folder; others are ignored' (
+            $info.Count -eq 2 -and $info[$idRemote].Transcript -like '*.jsonl' -and $info[$idRemote].Folder -eq '/srv/app/moved' -and $info[$idBlank].Transcript -eq '' -and $info[$idBlank].Folder -eq '')
+        $remoteExit = 127
+        Assert-Check 'check: a failed check gives $null' ($null -eq (Get-HcRemoteSessionInfo -Machine 'box' -SessionIds @($idRemote)))
+        $remoteExit = 0
+
+        $remotePane = ConvertFrom-TestJson (@{ type = 'pane'; folder = '/srv/app/api'; terminal = 'box/t1'; session = $idRemote; sessionFolder = '/srv/app' } | ConvertTo-Json)
+        $blankPane = ConvertFrom-TestJson (@{ type = 'pane'; folder = '/srv/web'; terminal = 'box/t2'; session = $idBlank; sessionFolder = '/srv/web' } | ConvertTo-Json)
+        $answers = @{ box = $info }
+        $action = Get-HcPaneAction -Pane $remotePane -Machine 'box' -Present @{} -ProjectsRoot $projectsRoot -RemoteSessions $answers
+        Assert-Check 'action: a remote session with a transcript resumes in the folder its machine reports' ($action.Kind -eq 'remote-resume' -and $action.Folder -eq '/srv/app/moved' -and -not $action.Note)
+        $action = Get-HcPaneAction -Pane $blankPane -Machine 'box' -Present @{} -ProjectsRoot $projectsRoot -RemoteSessions $answers
+        Assert-Check 'action: a remote session with no transcript gets a new Claude session in its folder' ($action.Kind -eq 'remote-new' -and $action.Folder -eq '/srv/web' -and $action.Session -eq $idBlank)
+        Assert-Check 'action: its plan line says so' ((Format-HcPaneAction -Action $action) -eq "new Claude session in /srv/web (remote; session 00000000 had no conversation to resume)")
+        $action = Get-HcPaneAction -Pane $remotePane -Machine 'box' -Present @{} -ProjectsRoot $projectsRoot -RemoteSessions @{ box = $null }
+        Assert-Check 'action: when the check failed, the session is resumed and noted as not checked' ($action.Kind -eq 'remote-resume' -and $action.Folder -eq '/srv/app' -and (Format-HcPaneAction -Action $action) -like '*(not checked on box)')
+
+        $grouped = Get-HcBackupRemoteSessions -Backup $fromFile -Machines @{ box = $null; off = 'down' } -Present @{}
+        Assert-Check 'check: the import asks each reachable machine about its missing sessions' ($grouped.Count -eq 1 -and $grouped.ContainsKey('box') -and ($script:remoteArgv -join ' ') -like "box bash * --check $idRemote")
+        $grouped = Get-HcBackupRemoteSessions -Backup $fromFile -Machines @{ box = $null } -Present @{ $idRemote = 'box/t1' }
+        Assert-Check 'check: a machine whose sessions are all running isn''t asked' ($grouped.Count -eq 0)
+
+        # An open remote tab: its pane's shell is in /srv/web, and Claude there was blank.
+        $blankTab = ConvertFrom-TestJson (@{ name = ''; root = @{ type = 'row'; children = @($remotePane, $blankPane) } } | ConvertTo-Json -Depth 20)
+        $openTab = ConvertFrom-TestJson (@{ id = 'box/tb'; name = ''; root = @{ id = 'box/tb'; type = 'row'; children = @(
+            @{ id = 'box/p2'; type = 'block'; content = @{ terminal = 'box/t2' } }
+        ) } } | ConvertTo-Json -Depth 20)
+        $tabLive = @{ 'box/t2' = ConvertFrom-TestJson (@{ state = 'live'; cwd = '/srv/web' } | ConvertTo-Json) }
+        $tabPlan = Get-HcTabRestorePlan -BackupTab $blankTab -OpenTab $openTab -Live $tabLive -Present @{} -Machine 'box' -ProjectsRoot $projectsRoot -RemoteSessions $answers
+        Assert-Check 'tab plan: a blank remote Claude pane is matched to its open shell, and only the other pane is restored' (
+            $tabPlan.Restore.Count -eq 1 -and $tabPlan.Restore[0].Action.Session -eq $idRemote -and $tabPlan.Matched.Count -eq 1 -and $tabPlan.Matched[0].Open.Terminal -eq 'box/t2')
+    } finally {
+        $script:InvokeHcRemote = $savedRemote
+    }
+
     $lines = @(Format-HcClaudeImportPlan -Plan (& $plan (& $openLayout @((& $openAlpha @('t1')))) @{ 't1' = (& $liveRecord $idA) }))
     Assert-Check 'plan: -WhatIf lines describe each Space, tab and pane' (
         $lines[0] -like "Space 'alpha' in *: open, 1 of 4 sessions running; add 1 tab(s), resume 1 session(s) in open tabs" -and
@@ -764,6 +810,13 @@ try {
         $remoteShell = 'fish'
         $outcome = Initialize-HcPane -Terminal 'box/t9' -Action $remoteAction -ClaudeCommand 'claude'
         Assert-Check 'remote: on an unknown shell, nothing is sent and the pane stays a shell' ($sent.Count -eq 0 -and $outcome -like "layout only*fish*")
+        $blankAction = @{ Kind = 'remote-new'; Session = $idGone; Folder = "/srv/it's"; Note = '' }
+        $outcome = Initialize-HcPane -Terminal 'box/t9' -Action $blankAction -ClaudeCommand 'claude'
+        Assert-Check 'remote: on fish, a new session isn''t started either' ($sent.Count -eq 0 -and $outcome -like 'layout only*')
+        $remoteShell = '/bin/bash'
+        $outcome = Initialize-HcPane -Terminal 'box/t9' -Action $blankAction -ClaudeCommand 'claude'
+        Assert-Check 'remote: on bash, a session with no conversation gets claude in its folder' ($sent.Count -eq 1 -and $sent[0] -eq "cd '/srv/it'\''s' && claude" -and $outcome -like 'new Claude session in *') "(sent $($sent -join ' | '))"
+        $sent.Clear()
         $outcome = Initialize-HcPane -Terminal 't9' -Action @{ Kind = 'new'; Session = $idGone; Folder = "C:\it's"; Note = '' } -ClaudeCommand 'claude'
         Assert-Check 'new: a pane with no conversation gets claude, with no --resume, in its folder' ($sent.Count -eq 1 -and $sent[0] -eq "Set-Location -LiteralPath 'C:\it''s'; claude" -and $outcome -like 'new Claude session in *') "(sent $($sent -join ' | '))"
     } finally {

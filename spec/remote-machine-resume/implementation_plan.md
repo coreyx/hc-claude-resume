@@ -49,7 +49,7 @@ Spaces on another machine that Herdr connects to get the same protection as loca
 - [x] **TASK-3:** Match open remote Spaces during an import.
   - `Invoke-HcClaudeBackupImport` reads the open layout with `Get-HcAllLayouts`. An open remote Space then fills like a local one rather than being created twice. Its live terminals come from the layout's addresses, which `Get-HcLiveTerminals` already reads.
   - A backed-up Space whose machine is unreachable or no longer added is skipped. The preview and the run say `skip: <machine> can't be reached` or `skip: <machine> isn't added (hc machine ls)`.
-- [ ] **TASK-4:** Ask the remote machine about its sessions, so a blank remote Claude comes back as a new Claude.
+- [x] **TASK-4:** Ask the remote machine about its sessions, so a blank remote Claude comes back as a new Claude.
   - New `Get-HcRemoteSessionInfo -Machine -SessionIds` runs one `hc exec --on <machine> bash .claude/hooks/hc-claude-resume/hc-claude-resume.sh --check <ids…>` per machine and import. It parses one line per id: `<id>\t<transcript|none>\t<session folder or empty>` (TASK-7).
   - `Get-HcPaneAction` with a machine uses that answer:
     - with a transcript: `remote-resume` in the reported folder (falling back to `sessionFolder`);

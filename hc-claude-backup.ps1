@@ -82,6 +82,8 @@ $script:InvokeHcConnect = { param([string]$Request) $Request | & hc connect }
 # there with `hc exec` over the SSH connection hc already keeps. The timeout bounds how
 # long an export waits for a machine that has stopped answering.
 $script:InvokeHcExec = { param([string]$Machine, [string]$Request) $Request | & hc exec --on $Machine --timeout 20 -i hc connect }
+# Any other program on another machine, such as the Linux resume step's --check.
+$script:InvokeHcRemote = { param([string]$Machine, [string[]]$Argv) & hc exec --on $Machine --timeout 20 @Argv }
 # herdr-app.exe is a Windows GUI program. PowerShell waits for one, and keeps its
 # output, only when the output is piped; otherwise herdr-app fails writing to a closed pipe.
 $script:InvokeHerdrApp = { param([string[]]$Arguments) & herdr-app @Arguments 2>&1 | Out-String }
@@ -773,6 +775,55 @@ function Get-HcOpenTabBlocks {
 
 <#
 .SYNOPSIS
+    Asks a machine which of its Claude sessions have a transcript, and in which folder each was last.
+
+.DESCRIPTION
+    Runs the Linux resume step's check on that machine, once for all the ids:
+    `hc exec --on <machine> bash .claude/hooks/hc-claude-resume/hc-claude-resume.sh --check <ids…>`.
+    The path is relative to the machine's home, where `hc exec --on` starts. Each line
+    of its answer is `<id> TAB <transcript path or none> TAB <session folder or empty>`.
+
+.OUTPUTS
+    A hashtable from session id to @{ Transcript = <path, or '' for none>; Folder }, or
+    $null when the check couldn't run (the scripts aren't installed, the machine
+    stopped answering). An id the answer leaves out has no entry.
+#>
+function Get-HcRemoteSessionInfo {
+    param([Parameter(Mandatory)][string]$Machine, [Parameter(Mandatory)][string[]]$SessionIds)
+    # Only well-formed ids are sent: they become arguments of a program on another machine.
+    $ids = @($SessionIds | Where-Object { $_ -match '^[0-9a-fA-F-]{36}$' } | Select-Object -Unique)
+    if ($ids.Count -eq 0) { return @{} }
+    $argv = @('bash', '.claude/hooks/hc-claude-resume/hc-claude-resume.sh', '--check') + $ids
+    $output = & $script:InvokeHcRemote $Machine $argv 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $answers = @{}
+    foreach ($line in @($output)) {
+        $fields = ([string]$line).TrimEnd("`r") -split "`t", 3
+        if ($fields.Count -lt 2 -or $ids -notcontains $fields[0]) { continue }
+        $answers[$fields[0]] = @{
+            Transcript = if ($fields[1] -eq 'none') { '' } else { $fields[1] }
+            Folder = if ($fields.Count -gt 2) { $fields[2] } else { '' }
+        }
+    }
+    return $answers
+}
+
+<#
+.SYNOPSIS
+    Looks up one session in the answers Get-HcRemoteSessionInfo gave for its machine.
+.OUTPUTS
+    The session's @{ Transcript; Folder }, or $null when its machine wasn't asked, couldn't be, or left it out.
+#>
+function Get-HcRemoteSessionAnswer {
+    param([string]$Session, [string]$Machine, [hashtable]$RemoteSessions)
+    if ($null -eq $RemoteSessions -or -not $Machine -or -not $RemoteSessions.ContainsKey($Machine)) { return $null }
+    $answers = $RemoteSessions[$Machine]
+    if ($null -eq $answers -or -not $answers.ContainsKey($Session)) { return $null }
+    return $answers[$Session]
+}
+
+<#
+.SYNOPSIS
     Decides what the import does with one backed-up pane.
 
 .DESCRIPTION
@@ -781,20 +832,31 @@ function Get-HcOpenTabBlocks {
     without anything typed yet (Claude writes a transcript only then), or is old enough
     that Claude deleted it: its pane gets a new Claude session in the same folder
     ('new'), since that is the closest thing to what was there. A running session's
-    pane comes back as a shell, with the reason noted. A remote session is resumed
-    later only if the new terminal's shell turns out to be bash, zsh or sh, since the
-    commands sent are POSIX.
+    pane comes back as a shell, with the reason noted.
+
+    A remote session's transcript is on its machine, so the import asks that machine
+    (Get-HcRemoteSessionInfo): one with a transcript is resumed ('remote-resume') in
+    the folder the machine reports, and one without gets a new Claude session
+    ('remote-new'). When the machine couldn't be asked, the session is resumed and the
+    note says it wasn't checked. Either way it is started later only if the new
+    terminal's shell turns out to be bash, zsh or sh, since the commands sent are POSIX.
+
+.PARAMETER RemoteSessions
+    Machine name to that machine's answer from Get-HcRemoteSessionInfo ($null when it
+    couldn't be asked). Without it, a remote session is resumed with no note.
 
 .OUTPUTS
-    A hashtable with Kind ('resume' | 'new' | 'shell' | 'remote-resume' | 'remote-shell'),
-    Session, Folder (where the shell should be), Name (the pane's name, or '') and Note.
+    A hashtable with Kind ('resume' | 'new' | 'shell' | 'remote-resume' | 'remote-new' |
+    'remote-shell'), Session, Folder (where the shell should be), Name (the pane's
+    name, or '') and Note.
 #>
 function Get-HcPaneAction {
     param(
         [Parameter(Mandatory)]$Pane,
         [string]$Machine,
         [Parameter(Mandatory)][hashtable]$Present,
-        [Parameter(Mandatory)][string]$ProjectsRoot
+        [Parameter(Mandatory)][string]$ProjectsRoot,
+        [hashtable]$RemoteSessions
     )
     $name = if ($Pane.PSObject.Properties['name']) { [string]$Pane.name } elseif ($Pane -is [System.Collections.IDictionary] -and $Pane.Contains('name')) { [string]$Pane['name'] } else { '' }
     $action = @{ Kind = if ($Machine) { 'remote-shell' } else { 'shell' }; Session = $null; Folder = [string]$Pane.folder; Name = $name; Note = '' }
@@ -809,6 +871,14 @@ function Get-HcPaneAction {
         $action.Kind = 'remote-resume'
         $action.Session = $session
         $action.Folder = $sessionFolder
+        $info = Get-HcRemoteSessionAnswer -Session $session -Machine $Machine -RemoteSessions $RemoteSessions
+        if ($null -eq $RemoteSessions) { return $action }
+        if (-not $info) {
+            $action.Note = "not checked on $Machine"
+            return $action
+        }
+        if ($info.Folder) { $action.Folder = $info.Folder }
+        if (-not $info.Transcript) { $action.Kind = 'remote-new' }
         return $action
     }
     $action.Session = $session
@@ -854,10 +924,11 @@ function Get-HcBackupPaneSlots {
 
     1. A backed-up pane whose session is running claims the open pane that carries it.
        If it runs in another tab, the pane is neither matched here nor restored.
-    2. A content pane is one with something to resume: a local session that has a
-       transcript, or any remote session. A content pane whose session isn't running is
-       restored, with the action from Get-HcPaneAction.
-    3. A shape pane is one with nothing to resume: a shell, or a local session with no
+    2. A content pane is one with something to resume: a session that has a
+       transcript (for a remote one, unless its machine said it has none). A content
+       pane whose session isn't running is restored, with the action from
+       Get-HcPaneAction.
+    3. A shape pane is one with nothing to resume: a shell, or a session with no
        transcript. Shape panes keep the tab's shape, so they are matched to the open
        panes nobody claimed: first by terminal (the open pane still shows the
        backed-up terminal), then by name (a backed-up name equal to the pane's title),
@@ -891,6 +962,8 @@ function Get-HcBackupPaneSlots {
     The Space's machine, or $null for this computer.
 .PARAMETER ProjectsRoot
     Claude Code's projects folder, to check that local transcripts still exist.
+.PARAMETER RemoteSessions
+    Machine name to its answer from Get-HcRemoteSessionInfo; see Get-HcPaneAction.
 
 .OUTPUTS
     A hashtable with:
@@ -912,7 +985,8 @@ function Get-HcTabRestorePlan {
         [Parameter(Mandatory)][hashtable]$Live,
         [Parameter(Mandatory)][hashtable]$Present,
         [string]$Machine,
-        [Parameter(Mandatory)][string]$ProjectsRoot
+        [Parameter(Mandatory)][string]$ProjectsRoot,
+        [hashtable]$RemoteSessions
     )
 
     $blocks = @(Get-HcOpenTabBlocks -Node $OpenTab.root)
@@ -943,7 +1017,11 @@ function Get-HcTabRestorePlan {
             if ($carrier) { $matchedTo[$i] = $carrier; $claimed[$carrier.Id] = $true }
             continue
         }
-        $content = $session -and ($Machine -or (Find-HcClaudeTranscript -SessionId $session -ProjectsRoot $ProjectsRoot))
+        # A remote session counts as content unless its machine said it has no transcript.
+        $content = if (-not $session) { $false } elseif ($Machine) {
+            $answer = Get-HcRemoteSessionAnswer -Session $session -Machine $Machine -RemoteSessions $RemoteSessions
+            -not $answer -or [bool]$answer.Transcript
+        } else { [bool](Find-HcClaudeTranscript -SessionId $session -ProjectsRoot $ProjectsRoot) }
         if ($content) { $restoreSlot[$i] = $true } else { $shapes.Add($i) }
     }
 
@@ -974,7 +1052,7 @@ function Get-HcTabRestorePlan {
         if (-not $restoreSlot.ContainsKey($i)) { continue }
         $slot = $slots[$i]
         $entry = @{
-            Action = (Get-HcPaneAction -Pane $slot.Pane -Machine $Machine -Present $Present -ProjectsRoot $ProjectsRoot)
+            Action = (Get-HcPaneAction -Pane $slot.Pane -Machine $Machine -Present $Present -ProjectsRoot $ProjectsRoot -RemoteSessions $RemoteSessions)
             Backup = $slot.Pane; Anchor = $null; Direction = 'right'; Before = $false; AnchorFolder = ''
         }
         if ($slot.Parent) {
@@ -1155,6 +1233,8 @@ function Get-HcOpenTabMatches {
 .PARAMETER Machines
     Machine name to $null when it was read, or the reason it couldn't be, from
     Join-HcLayouts. Without it, every machine is taken as reachable.
+.PARAMETER RemoteSessions
+    Machine name to its answer from Get-HcRemoteSessionInfo; see Get-HcPaneAction.
 
 .OUTPUTS
     One hashtable per Space: Action, Reason (for unavailable), Space, OpenSpace, Present, Missing, Tabs (tabs to
@@ -1169,13 +1249,14 @@ function Get-HcClaudeImportPlan {
         [Parameter(Mandatory)][hashtable]$Live,
         [Parameter(Mandatory)][string]$ProjectsRoot,
         [switch]$All,
-        [hashtable]$Machines
+        [hashtable]$Machines,
+        [hashtable]$RemoteSessions
     )
 
     $present = Get-HcPresentSessions -Live $Live
     foreach ($space in @($Backup.spaces)) {
         $machine = if ($space.machine) { [string]$space.machine } else { $null }
-        $paneAction = { param($Pane) Get-HcPaneAction -Pane $Pane -Machine $machine -Present $present -ProjectsRoot $ProjectsRoot }
+        $paneAction = { param($Pane) Get-HcPaneAction -Pane $Pane -Machine $machine -Present $present -ProjectsRoot $ProjectsRoot -RemoteSessions $RemoteSessions }
         $sessions = @(foreach ($tab in @($space.tabs)) { Get-HcBackupPanes -Node $tab.root | Where-Object { $_.session } | ForEach-Object { [string]$_.session } })
         $entry = @{
             Action = 'create'; Reason = $null; Space = $space; OpenSpace = $null
@@ -1225,7 +1306,7 @@ function Get-HcClaudeImportPlan {
             $target = if ($targets.ContainsKey($tabIndex)) { $openTabs[$targets[$tabIndex]] } else { $null }
 
             if ($target) {
-                $tabPlan = Get-HcTabRestorePlan -BackupTab $tab -OpenTab $target -Live $Live -Present $present -Machine $machine -ProjectsRoot $ProjectsRoot
+                $tabPlan = Get-HcTabRestorePlan -BackupTab $tab -OpenTab $target -Live $Live -Present $present -Machine $machine -ProjectsRoot $ProjectsRoot -RemoteSessions $RemoteSessions
                 if ($tabPlan.Restore.Count -gt 0 -or $tabPlan.Renames.Count -gt 0) {
                     $entry.Fills.Add(@{ OpenTab = $target; Restore = $tabPlan.Restore; Matched = $tabPlan.Matched; Renames = $tabPlan.Renames })
                 }
@@ -1252,6 +1333,7 @@ function Format-HcPaneAction {
         'resume' { "resume $($Action.Session.Substring(0, 8))$named in $($Action.Folder)" }
         'new' { "new Claude session$named in $($Action.Folder) (session $($Action.Session.Substring(0, 8)) had no conversation to resume)" }
         'remote-resume' { "resume $($Action.Session.Substring(0, 8))$named in $($Action.Folder) (remote, if its shell is bash, zsh or sh)" }
+        'remote-new' { "new Claude session$named in $($Action.Folder) (remote; session $($Action.Session.Substring(0, 8)) had no conversation to resume)" }
         'remote-shell' { "remote shell$named in $($Action.Folder)" }
         default { "shell$named in $($Action.Folder)" }
     }
@@ -1294,7 +1376,7 @@ function Format-HcClaudeImportPlan {
             'fill' {
                 $fillPanes = @($entry.Fills | ForEach-Object { $_.Restore } | ForEach-Object { $_.Action })
                 $resumes = @($fillPanes | Where-Object { $_.Kind -like '*resume' }).Count
-                $news = @($fillPanes | Where-Object { $_.Kind -eq 'new' }).Count
+                $news = @($fillPanes | Where-Object { $_.Kind -in 'new', 'remote-new' }).Count
                 $newText = if ($news -gt 0) { ", start $news new session(s)" } else { '' }
                 $renames = @($entry.Fills | ForEach-Object { $_.Renames }).Count
                 $renameText = if ($renames -gt 0) { ", name $renames pane(s)" } else { '' }
@@ -1599,7 +1681,7 @@ function ConvertTo-HcQuoted {
 
 <#
 .SYNOPSIS
-    Puts a new pane's shell in its folder and, for a session, resumes it there, or starts a new one ('new').
+    Puts a new pane's shell in its folder and, for a session, resumes it there, or starts a new one ('new', 'remote-new').
 
 .DESCRIPTION
     The command is typed into the pane's own shell with `hc send` rather than given to
@@ -1626,6 +1708,7 @@ function Initialize-HcPane {
         if ($shell -notin 'bash', 'zsh', 'sh') { return "layout only: remote shell '$shell' isn't bash, zsh or sh" }
         $command = 'cd ' + (ConvertTo-HcQuoted $Action.Folder -Posix)
         if ($Action.Kind -eq 'remote-resume') { $command += " && $ClaudeCommand --resume $($Action.Session)" }
+        if ($Action.Kind -eq 'remote-new') { $command += " && $ClaudeCommand" }
     } else {
         $command = 'Set-Location -LiteralPath ' + (ConvertTo-HcQuoted $Action.Folder)
         if ($Action.Kind -eq 'resume') { $command += "; $ClaudeCommand --resume $($Action.Session)" }
@@ -1633,9 +1716,46 @@ function Initialize-HcPane {
     }
     & $script:InvokeHc @('send', $Terminal, $command) 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) { return "couldn't send to ${Terminal}" }
-    if ($Action.Kind -eq 'new') { return "new Claude session in $($Action.Folder) (session $($Action.Session.Substring(0, 8)) had no conversation to resume)" }
+    if ($Action.Kind -in 'new', 'remote-new') { return "new Claude session in $($Action.Folder) (session $($Action.Session.Substring(0, 8)) had no conversation to resume)" }
     if ($Action.Session) { return "resumed $($Action.Session.Substring(0, 8)) in $($Action.Folder)" }
     return "shell in $($Action.Folder)"
+}
+
+<#
+.SYNOPSIS
+    Asks each reachable machine about the backed-up sessions on it that aren't running.
+
+.DESCRIPTION
+    One Get-HcRemoteSessionInfo call per machine, with every such session at once.
+    Unreachable machines are left out, since their Spaces are skipped anyway.
+
+.OUTPUTS
+    Machine name to its answer ($null when it couldn't be asked), for Get-HcClaudeImportPlan.
+#>
+function Get-HcBackupRemoteSessions {
+    param(
+        [Parameter(Mandatory)]$Backup,
+        [Parameter(Mandatory)][hashtable]$Machines,
+        [Parameter(Mandatory)][hashtable]$Present
+    )
+    $byMachine = [ordered]@{}
+    foreach ($space in @($Backup.spaces)) {
+        $machine = if ($space.machine) { [string]$space.machine } else { $null }
+        if (-not $machine -or -not $Machines.ContainsKey($machine) -or $null -ne $Machines[$machine]) { continue }
+        if (-not $byMachine.Contains($machine)) { $byMachine[$machine] = [System.Collections.Generic.List[string]]::new() }
+        foreach ($tab in @($space.tabs)) {
+            foreach ($pane in @(Get-HcBackupPanes -Node $tab.root)) {
+                $session = [string]$pane.session
+                if ($session -and -not $Present.ContainsKey($session) -and -not $byMachine[$machine].Contains($session)) { $byMachine[$machine].Add($session) }
+            }
+        }
+    }
+    $answers = @{}
+    foreach ($machine in $byMachine.Keys) {
+        if ($byMachine[$machine].Count -eq 0) { continue }
+        $answers[$machine] = Get-HcRemoteSessionInfo -Machine $machine -SessionIds $byMachine[$machine].ToArray()
+    }
+    return $answers
 }
 
 <#
@@ -1686,7 +1806,9 @@ function Import-HcClaudeBackup {
     # is filled rather than created a second time.
     $joined = Join-HcLayouts -Sources @(Get-HcAllLayouts)
     $open = $joined.Layout
-    $plan = @(Get-HcClaudeImportPlan -Backup $backup -Open $open -Live (Get-HcLiveTerminals -Open $open) -ProjectsRoot $ProjectsRoot -All:$All -Machines $joined.Machines)
+    $live = Get-HcLiveTerminals -Open $open
+    $remoteSessions = Get-HcBackupRemoteSessions -Backup $backup -Machines $joined.Machines -Present (Get-HcPresentSessions -Live $live)
+    $plan = @(Get-HcClaudeImportPlan -Backup $backup -Open $open -Live $live -ProjectsRoot $ProjectsRoot -All:$All -Machines $joined.Machines -RemoteSessions $remoteSessions)
     $lines = [System.Collections.Generic.List[string]]::new()
     foreach ($line in Format-HcClaudeImportPlan -Plan $plan) { $lines.Add($line) }
     if ($WhatIf) { return @{ Plan = $plan; Lines = $lines } }

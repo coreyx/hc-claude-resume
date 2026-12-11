@@ -466,6 +466,30 @@ try {
     $result = & $plan (& $openLayout @($unnamed)) @{}
     Assert-Check 'plan: an unnamed Space and tab are matched by folder and position' ($result[1].Action -eq 'skip')
 
+    # Remote Spaces: box's own document, read there with bare ids, joined to this computer's.
+    $boxDoc = ConvertFrom-TestJson (@{ spaces = @(@{ id = 'sp-r'; name = 'remote'; folder = '/srv/app'; tabs = @(
+        @{ id = 'tb-r'; name = ''; root = @{ id = 'tb-r'; type = 'row'; children = @(@{ id = 'p-r'; type = 'block'; content = @{ terminal = 't1' } }) } }
+    ) }) } | ConvertTo-Json -Depth 20)
+    $joined = Join-HcLayouts -Sources @(
+        @{ Machine = $null; Layout = (& $openLayout @()); Reachable = $true; Error = $null }
+        @{ Machine = 'box'; Layout = (ConvertTo-HcMachineLayout -Layout $boxDoc -Machine 'box'); Reachable = $true; Error = $null }
+        @{ Machine = 'off'; Layout = $null; Reachable = $false; Error = 'it is disconnected' }
+    )
+    Assert-Check 'join: the joined layout holds every reachable Space, and each machine''s state' (
+        @($joined.Layout.spaces).Count -eq 1 -and $joined.Layout.spaces[0].id -eq 'box/sp-r' -and $joined.Machines.ContainsKey('box') -and $null -eq $joined.Machines['box'] -and $joined.Machines['off'] -eq 'it is disconnected')
+    $remoteLive = @{ 'box/t1' = ConvertFrom-TestJson (@{ state = 'live'; cwd = '/srv/app/api'; labels = @{ 'claude.session' = $idRemote } } | ConvertTo-Json) }
+    $result = @(Get-HcClaudeImportPlan -Backup $fromFile -Open $joined.Layout -Live $remoteLive -ProjectsRoot $projectsRoot -Machines $joined.Machines)
+    Assert-Check 'plan: an open remote Space is matched, not created again' ($result[2].Action -eq 'skip' -and $result[2].OpenSpace.id -eq 'box/sp-r' -and $result[2].Present -eq 1) "(got $($result[2].Action))"
+    $result = @(Get-HcClaudeImportPlan -Backup $fromFile -Open (& $openLayout @()) -Live @{} -ProjectsRoot $projectsRoot -Machines @{ box = $null })
+    Assert-Check 'plan: a remote Space on a reachable machine with nothing open is created' ($result[2].Action -eq 'create' -and $result[2].Tabs[0].Panes[0].Kind -eq 'remote-resume')
+    $result = @(Get-HcClaudeImportPlan -Backup $fromFile -Open (& $openLayout @()) -Live @{} -ProjectsRoot $projectsRoot -Machines @{ box = 'it is disconnected' } -All)
+    $line = @(Format-HcClaudeImportPlan -Plan $result)[-1]
+    Assert-Check 'plan: a Space on an unreachable machine is skipped with the reason, even with -All' (
+        $result[2].Action -eq 'unavailable' -and $result[2].Tabs.Count -eq 0 -and $line -eq "Space 'remote' in /srv/app on box: skip: box can't be reached (it is disconnected)") "(got $line)"
+    $result = @(Get-HcClaudeImportPlan -Backup $fromFile -Open (& $openLayout @()) -Live @{} -ProjectsRoot $projectsRoot -Machines @{})
+    $line = @(Format-HcClaudeImportPlan -Plan $result)[-1]
+    Assert-Check 'plan: a Space on a machine that isn''t added is skipped, saying so' ($result[2].Action -eq 'unavailable' -and $line -eq "Space 'remote' in /srv/app on box: skip: box isn't added (hc machine ls)" -and $result[0].Action -eq 'create') "(got $line)"
+
     $lines = @(Format-HcClaudeImportPlan -Plan (& $plan (& $openLayout @((& $openAlpha @('t1')))) @{ 't1' = (& $liveRecord $idA) }))
     Assert-Check 'plan: -WhatIf lines describe each Space, tab and pane' (
         $lines[0] -like "Space 'alpha' in *: open, 1 of 4 sessions running; add 1 tab(s), resume 1 session(s) in open tabs" -and

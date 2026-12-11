@@ -243,6 +243,26 @@ function Get-HcAllLayouts {
 
 <#
 .SYNOPSIS
+    Puts the layouts from Get-HcAllLayouts together into one document, as the window shows them.
+
+.OUTPUTS
+    A hashtable: Layout (an object with the `spaces` of every source that was read, in
+    order) and Machines (machine name to $null when it was read, or the reason it
+    couldn't be; a machine that isn't added has no entry).
+#>
+function Join-HcLayouts {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Sources)
+    $spaces = [System.Collections.Generic.List[object]]::new()
+    $machines = @{}
+    foreach ($source in $Sources) {
+        if ($source.Machine) { $machines[$source.Machine] = if ($source.Reachable) { $null } else { [string]$source.Error } }
+        if ($source.Reachable) { foreach ($space in @($source.Layout.spaces)) { if ($space) { $spaces.Add($space) } } }
+    }
+    return @{ Layout = [pscustomobject]@{ spaces = $spaces.ToArray() }; Machines = $machines }
+}
+
+<#
+.SYNOPSIS
     Returns the terminal addresses a layout tree's panes show, in order.
 #>
 function Get-HcLayoutTerminals {
@@ -1117,6 +1137,9 @@ function Get-HcOpenTabMatches {
                the panes it lost, matched pane by pane (Get-HcTabRestorePlan), each
                placed beside its old neighbor. A tab with no match is rebuilt whole.
       skip   - an open Space matches and nothing is missing.
+      unavailable - the Space is on a machine that can't be reached now, or that
+               isn't added to hc any more, so nothing can be made there. Reason says
+               which. This holds even with -All.
     A session that's running anywhere is never resumed, even with -All.
 
 .PARAMETER Backup
@@ -1129,9 +1152,12 @@ function Get-HcOpenTabMatches {
     Claude Code's projects folder, to check that local transcripts still exist.
 .PARAMETER All
     Create every Space, open or not.
+.PARAMETER Machines
+    Machine name to $null when it was read, or the reason it couldn't be, from
+    Join-HcLayouts. Without it, every machine is taken as reachable.
 
 .OUTPUTS
-    One hashtable per Space: Action, Space, OpenSpace, Present, Missing, Tabs (tabs to
+    One hashtable per Space: Action, Reason (for unavailable), Space, OpenSpace, Present, Missing, Tabs (tabs to
     create, each with Tab and Panes), Fills (each with OpenTab, and Restore, Matched
     and Renames from Get-HcTabRestorePlan) and, for an open Space, Order (every backed-up
     tab in order, each with OpenTab or Create, the Tabs entry that creates it).
@@ -1142,7 +1168,8 @@ function Get-HcClaudeImportPlan {
         [Parameter(Mandatory)]$Open,
         [Parameter(Mandatory)][hashtable]$Live,
         [Parameter(Mandatory)][string]$ProjectsRoot,
-        [switch]$All
+        [switch]$All,
+        [hashtable]$Machines
     )
 
     $present = Get-HcPresentSessions -Live $Live
@@ -1151,11 +1178,25 @@ function Get-HcClaudeImportPlan {
         $paneAction = { param($Pane) Get-HcPaneAction -Pane $Pane -Machine $machine -Present $present -ProjectsRoot $ProjectsRoot }
         $sessions = @(foreach ($tab in @($space.tabs)) { Get-HcBackupPanes -Node $tab.root | Where-Object { $_.session } | ForEach-Object { [string]$_.session } })
         $entry = @{
-            Action = 'create'; Space = $space; OpenSpace = $null
+            Action = 'create'; Reason = $null; Space = $space; OpenSpace = $null
             Present = @($sessions | Where-Object { $present.ContainsKey($_) }).Count
             Missing = @($sessions | Where-Object { -not $present.ContainsKey($_) }).Count
             Tabs = [System.Collections.Generic.List[object]]::new()
             Fills = [System.Collections.Generic.List[object]]::new()
+        }
+
+        if ($machine -and $null -ne $Machines) {
+            if (-not $Machines.ContainsKey($machine)) {
+                $entry.Action = 'unavailable'
+                $entry.Reason = "$machine isn't added (hc machine ls)"
+            } elseif ($null -ne $Machines[$machine]) {
+                $entry.Action = 'unavailable'
+                $entry.Reason = "$machine can't be reached ($($Machines[$machine]))"
+            }
+            if ($entry.Action -eq 'unavailable') {
+                $entry
+                continue
+            }
         }
 
         if (-not $All) {
@@ -1249,6 +1290,7 @@ function Format-HcClaudeImportPlan {
                 "Space $(& $label $space.name) in ${where}: create$state"
             }
             'skip' { "Space $(& $label $space.name) in ${where}: open, $($entry.Present) of $total sessions running; nothing to do" }
+            'unavailable' { "Space $(& $label $space.name) in ${where}: skip: $($entry.Reason)" }
             'fill' {
                 $fillPanes = @($entry.Fills | ForEach-Object { $_.Restore } | ForEach-Object { $_.Action })
                 $resumes = @($fillPanes | Where-Object { $_.Kind -like '*resume' }).Count
@@ -1640,14 +1682,17 @@ function Import-HcClaudeBackup {
         if ($LASTEXITCODE -ne 0) { throw 'Open Herdr, then run the import again.' }
     }
 
-    $open = Get-HcLayoutDocument
-    $plan = @(Get-HcClaudeImportPlan -Backup $backup -Open $open -Live (Get-HcLiveTerminals -Open $open) -ProjectsRoot $ProjectsRoot -All:$All)
+    # The open layout includes every reachable machine's Spaces, so an open remote Space
+    # is filled rather than created a second time.
+    $joined = Join-HcLayouts -Sources @(Get-HcAllLayouts)
+    $open = $joined.Layout
+    $plan = @(Get-HcClaudeImportPlan -Backup $backup -Open $open -Live (Get-HcLiveTerminals -Open $open) -ProjectsRoot $ProjectsRoot -All:$All -Machines $joined.Machines)
     $lines = [System.Collections.Generic.List[string]]::new()
     foreach ($line in Format-HcClaudeImportPlan -Plan $plan) { $lines.Add($line) }
     if ($WhatIf) { return @{ Plan = $plan; Lines = $lines } }
 
     foreach ($entry in $plan) {
-        if ($entry.Action -eq 'skip') { continue }
+        if ($entry.Action -in 'skip', 'unavailable') { continue }
         $space = $entry.Space
         $machine = if ($space.machine) { [string]$space.machine } else { $null }
         $panes = [System.Collections.Generic.List[hashtable]]::new()
@@ -1710,7 +1755,7 @@ function Import-HcClaudeBackup {
 
         # Read the running sessions again just before starting any, so one the automatic
         # resume started while this Space was being built isn't started twice.
-        $present = Get-HcPresentSessions -Live (Get-HcLiveTerminals -Open (Get-HcLayoutDocument))
+        $present = Get-HcPresentSessions -Live (Get-HcLiveTerminals -Open (Join-HcLayouts -Sources @(Get-HcAllLayouts)).Layout)
         foreach ($pane in $panes) {
             $action = $pane.Action
             if ($action.Session -and $present.ContainsKey($action.Session)) {

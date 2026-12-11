@@ -46,7 +46,7 @@ Spaces on another machine that Herdr connects to get the same protection as loca
   - `Export-HcClaudeBackup` builds the backup from `Get-HcAllLayouts`: local Spaces first, then each machine's, in `hc machine ls` order. Remote panes keep `claude.cwd` as their session folder, as now.
   - New `Get-HcCarriedSpaces -Machine -BackupDir` returns that machine's Spaces from the newest backup in the folder (automatic or manual) that has any. The export adds them, adds a warning (`<machine> couldn't be reached; kept its N Spaces from <file>`), and writes that warning to the snapshot log.
   - The fingerprint comparison is unchanged. A carried-over Space is identical to the earlier one, so a snapshot with only carried-over Spaces counts as unchanged.
-- [ ] **TASK-3:** Match open remote Spaces during an import.
+- [x] **TASK-3:** Match open remote Spaces during an import.
   - `Invoke-HcClaudeBackupImport` reads the open layout with `Get-HcAllLayouts`. An open remote Space then fills like a local one rather than being created twice. Its live terminals come from the layout's addresses, which `Get-HcLiveTerminals` already reads.
   - A backed-up Space whose machine is unreachable or no longer added is skipped. The preview and the run say `skip: <machine> can't be reached` or `skip: <machine> isn't added (hc machine ls)`.
 - [ ] **TASK-4:** Ask the remote machine about its sessions, so a blank remote Claude comes back as a new Claude.

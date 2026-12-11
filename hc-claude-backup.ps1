@@ -565,6 +565,36 @@ function Get-HcBackupCounts {
 
 <#
 .SYNOPSIS
+    Finds a machine's Spaces in the newest earlier backup that has any, to carry them over.
+
+.DESCRIPTION
+    An export can't read a machine that is down. Without its Spaces, that snapshot would
+    hold none of them, and each later one would keep them dropped, until the backups
+    that still have them were pruned. So they are copied from the newest backup in the
+    folder, automatic or manual, that has Spaces on that machine. Newest means the
+    latest write time: an unchanged automatic snapshot has its write time moved forward,
+    so it counts as recent. Files that can't be read are passed over.
+
+.OUTPUTS
+    A hashtable with Spaces (the machine's Spaces as saved, in order; empty when no
+    backup has any) and File (the backup's file name, or $null).
+#>
+function Get-HcCarriedSpaces {
+    param([Parameter(Mandatory)][string]$Machine, [Parameter(Mandatory)][string]$BackupDir)
+    $found = @{ Spaces = @(); File = $null }
+    if (-not (Test-Path -LiteralPath $BackupDir -PathType Container)) { return $found }
+    $files = Get-ChildItem -LiteralPath $BackupDir -Filter '*.json' -File | Where-Object { $_.Name -notlike '.tmp-*' } | Sort-Object LastWriteTime -Descending
+    foreach ($file in $files) {
+        try { $backup = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+        if (-not $backup -or $backup.format -ne $script:BackupFormat) { continue }
+        $spaces = @(@($backup.spaces) | Where-Object { $_ -and [string]$_.machine -eq $Machine })
+        if ($spaces.Count -gt 0) { return @{ Spaces = $spaces; File = $file.Name } }
+    }
+    return $found
+}
+
+<#
+.SYNOPSIS
     Writes a backup of the current layout and sessions, manually or as an automatic snapshot.
 
 .DESCRIPTION
@@ -577,6 +607,11 @@ function Get-HcBackupCounts {
         is moved forward instead, so the hook doesn't start another export at once.
     Older automatic snapshots are then pruned. Files are written to a temp name and
     renamed, so a backup is never left half-written.
+
+    The backup holds this computer's Spaces, then those of each machine added to hc
+    (Get-HcAllLayouts). A machine that can't be reached keeps the Spaces it had in the
+    newest earlier backup (Get-HcCarriedSpaces), with a warning, so a snapshot taken
+    while it is down neither loses them nor counts as a change.
 
 .PARAMETER Path
     Where to write a manual export.
@@ -617,9 +652,27 @@ function Export-HcClaudeBackup {
     }
 
     if (-not $Backup) {
-        $layout = Get-HcLayoutDocument
         $configDir = if ([string]::IsNullOrEmpty($env:CLAUDE_CONFIG_DIR)) { Join-Path $HOME '.claude' } else { $env:CLAUDE_CONFIG_DIR }
-        $Backup = ConvertTo-HcClaudeBackup -Layout $layout -Terminals (Get-HcTerminalRecords -Layout $layout) -ProjectsRoot (Join-Path $configDir 'projects') -Created $Now
+        $Backup = ConvertTo-HcClaudeBackup -Layout ([pscustomobject]@{ spaces = @() }) -Terminals @{} -ProjectsRoot (Join-Path $configDir 'projects') -Created $Now
+        # Each source's Spaces keep their place (this computer, then each machine in turn),
+        # carried-over ones included, so a machine going down and coming back doesn't
+        # reorder the backup.
+        $spaces = [System.Collections.Generic.List[object]]::new()
+        foreach ($source in @(Get-HcAllLayouts)) {
+            if ($source.Reachable) {
+                $part = ConvertTo-HcClaudeBackup -Layout $source.Layout -Terminals (Get-HcTerminalRecords -Layout $source.Layout) -ProjectsRoot (Join-Path $configDir 'projects') -Created $Now
+                foreach ($space in @($part.spaces)) { $spaces.Add($space) }
+                continue
+            }
+            $carried = Get-HcCarriedSpaces -Machine $source.Machine -BackupDir $BackupDir
+            foreach ($space in $carried.Spaces) { $spaces.Add($space) }
+            $result.Warnings.Add($(if ($carried.File) {
+                "$($source.Machine) couldn't be reached ($($source.Error)); kept its $($carried.Spaces.Count) Spaces from $($carried.File)"
+            } else {
+                "$($source.Machine) couldn't be reached ($($source.Error)); no earlier backup has Spaces on it"
+            }))
+        }
+        $Backup.spaces = $spaces.ToArray()
     }
     $result.Counts = Get-HcBackupCounts -Backup $Backup
 

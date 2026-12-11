@@ -259,6 +259,77 @@ try {
     Remove-HcOldSnapshots -BackupDir $pruneDir -KeepSnapshots 3 -KeepDailySnapshots 0 -Now ([datetime]'2026-03-10T21:00:00')
     Assert-Check 'prune: keepSnapshots 3 and keepDailySnapshots 0 keep exactly 3' (@(Get-HcAutoSnapshots -BackupDir $pruneDir).Count -eq 3)
 
+    # --- 3a. Remote Spaces in the export ------------------------------------------
+    Write-Host '# Export-HcClaudeBackup with machines'
+    # A stand-in hc: this computer has one Space; machine box has one (its pane holds a
+    # Claude session), machine cat has one. $downMachine stops answering.
+    $remoteDir = Join-Path $work 'remote-backups'
+    $remoteConfig = Join-Path $work 'remote-config.json'
+    $downMachine = ''
+    $docFor = {
+        param([string]$Name, [string]$Folder)
+        $doc = @{ spaces = @(@{ id = 'sp1'; name = $Name; folder = $Folder; tabs = @(@{ id = 'tb1'; name = ''; root = @{ id = 'p1'; type = 'block'; content = @{ terminal = 't1' } } }) }) }
+        '{"id":1,"jsonrpc":"2.0","result":{"value":' + ($doc | ConvertTo-Json -Depth 20 -Compress) + ',"version":1}}'
+    }
+    $remoteRecords = @{
+        't1' = @{ cwd = $folderA }
+        'box/t1' = @{ cwd = '/srv/app'; labels = @{ 'claude.session' = $idRemote; 'claude.cwd' = '/srv/app' } }
+        'cat/t1' = @{ cwd = '/var/www' }
+    }
+    $savedHc = $script:InvokeHc
+    $savedConnect = $script:InvokeHcConnect
+    $savedExec = $script:InvokeHcExec
+    $script:InvokeHc = {
+        param([string[]]$Arguments)
+        $global:LASTEXITCODE = 0
+        switch ($Arguments[0]) {
+            'machine' { '{"machines":[{"name":"box","state":"connected"},{"name":"cat","state":"connected"}]}' }
+            'get' { if ($remoteRecords.ContainsKey($Arguments[1])) { $remoteRecords[$Arguments[1]] | ConvertTo-Json -Depth 5 -Compress } else { $global:LASTEXITCODE = 1 } }
+        }
+    }
+    $script:InvokeHcConnect = { param([string]$Request) & $docFor 'here' $folderA }
+    $script:InvokeHcExec = {
+        param([string]$Machine, [string]$Request)
+        if ($Machine -eq $downMachine) { $global:LASTEXITCODE = 1; return }
+        $global:LASTEXITCODE = 0
+        if ($Machine -eq 'box') { & $docFor 'api' '/srv/app' } else { & $docFor 'web' '/var/www' }
+    }
+    try {
+        $result = Export-HcClaudeBackup -BackupDir $remoteDir -ConfigPath $remoteConfig -Now $now
+        $saved = Get-Content -LiteralPath $result.Path -Raw | ConvertFrom-Json
+        $order = (@($saved.spaces) | ForEach-Object { "$($_.name)@$($_.machine)" }) -join ','
+        Assert-Check 'export: this computer''s Spaces come first, then each machine''s in order' ($order -eq 'here@,api@box,web@cat') "(got $order)"
+        $remotePane = @($saved.spaces)[1].tabs[0].root
+        Assert-Check 'export: a remote pane keeps its prefixed terminal, its session and claude.cwd' ($remotePane.terminal -eq 'box/t1' -and $remotePane.session -eq $idRemote -and $remotePane.sessionFolder -eq '/srv/app' -and $remotePane.folder -eq '/srv/app') "(got $($remotePane | ConvertTo-Json -Compress))"
+        Assert-Check 'export: with every machine reachable there is no warning' ($result.Warnings.Count -eq 0)
+
+        $first = Export-HcClaudeBackup -Auto -BackupDir $remoteDir -ConfigPath $remoteConfig -Now $now.AddMinutes(1)
+        (Get-Item -LiteralPath $first.Path).LastWriteTime = $now.AddMinutes(1)
+        $downMachine = 'box'
+        $result = Export-HcClaudeBackup -Auto -BackupDir $remoteDir -ConfigPath $remoteConfig -Now $now.AddMinutes(10)
+        Assert-Check 'export: a snapshot with only box''s Spaces carried over counts as unchanged' ($first.Status -eq 'written' -and $result.Status -eq 'unchanged') "(got $($first.Status), $($result.Status))"
+        Assert-Check 'export: the carry-over is a warning naming the machine, the count and the file' ($result.Warnings.Count -eq 1 -and $result.Warnings[0] -like "box couldn't be reached (*); kept its 1 Spaces from *.json") "(got $($result.Warnings -join ' | '))"
+
+        $result = Export-HcClaudeBackup -BackupDir $remoteDir -ConfigPath $remoteConfig -Now $now.AddMinutes(11)
+        $saved = Get-Content -LiteralPath $result.Path -Raw | ConvertFrom-Json
+        $order = (@($saved.spaces) | ForEach-Object { "$($_.name)@$($_.machine)" }) -join ','
+        Assert-Check 'export: carried-over Spaces keep their place between the others' ($order -eq 'here@,api@box,web@cat' -and @($saved.spaces)[1].tabs[0].root.session -eq $idRemote) "(got $order)"
+
+        $emptyDir = Join-Path $work 'remote-empty'
+        $result = Export-HcClaudeBackup -BackupDir $emptyDir -ConfigPath $remoteConfig -Now $now
+        $saved = Get-Content -LiteralPath $result.Path -Raw | ConvertFrom-Json
+        $order = (@($saved.spaces) | ForEach-Object { "$($_.name)@$($_.machine)" }) -join ','
+        Assert-Check 'export: with no earlier backup nothing is carried, and the warning says so' ($order -eq 'here@,web@cat' -and $result.Warnings.Count -eq 1 -and $result.Warnings[0] -like '*no earlier backup has Spaces on it') "(got $order; $($result.Warnings -join ' | '))"
+
+        $found = Get-HcCarriedSpaces -Machine 'cat' -BackupDir $remoteDir
+        Assert-Check 'carry: a machine''s Spaces are found in the newest backup that has them' ($found.Spaces.Count -eq 1 -and $found.Spaces[0].name -eq 'web' -and $found.File -like '*.json')
+        Assert-Check 'carry: a machine no backup has gives nothing' ((Get-HcCarriedSpaces -Machine 'nobody' -BackupDir $remoteDir).Spaces.Count -eq 0)
+    } finally {
+        $script:InvokeHc = $savedHc
+        $script:InvokeHcConnect = $savedConnect
+        $script:InvokeHcExec = $savedExec
+    }
+
     # --- 3b. Snapshot helper -------------------------------------------------------
     Write-Host '# Start-HcAutoSnapshot'
     . (Join-Path $repo 'hc-claude-snapshot.ps1')

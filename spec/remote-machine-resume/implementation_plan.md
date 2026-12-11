@@ -42,7 +42,7 @@ Spaces on another machine that Herdr connects to get the same protection as loca
   - `Get-HcLayoutDocument -Machine <name>` sends the same `doc.get` through `hc exec --on <name> --timeout 20 -i hc connect`, using a new `$script:InvokeHcExec` hook point so tests can fake it.
   - `Get-HcAllLayouts` returns one entry per source: `@{ Machine = $null | '<name>'; Layout; Reachable; Error }`. Inside each remote layout, it rewrites Space ids, tab ids and terminal addresses as `<machine>/<id>`, and sets each Space's `machine` to the machine's name, so that later steps treat it the way the window does. An error or timeout gives `Reachable = $false` and the error text.
   - `Get-HcTerminalRecords` then reads remote panes with `hc get <machine>/tN --json`, unchanged.
-- [ ] **TASK-2:** Include remote Spaces in the export, and carry over an unreachable machine's Spaces.
+- [x] **TASK-2:** Include remote Spaces in the export, and carry over an unreachable machine's Spaces.
   - `Export-HcClaudeBackup` builds the backup from `Get-HcAllLayouts`: local Spaces first, then each machine's, in `hc machine ls` order. Remote panes keep `claude.cwd` as their session folder, as now.
   - New `Get-HcCarriedSpaces -Machine -BackupDir` returns that machine's Spaces from the newest backup in the folder (automatic or manual) that has any. The export adds them, adds a warning (`<machine> couldn't be reached; kept its N Spaces from <file>`), and writes that warning to the snapshot log.
   - The fingerprint comparison is unchanged. A carried-over Space is identical to the earlier one, so a snapshot with only carried-over Spaces counts as unchanged.

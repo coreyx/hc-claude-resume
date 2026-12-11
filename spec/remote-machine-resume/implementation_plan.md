@@ -63,7 +63,7 @@ Spaces on another machine that Herdr connects to get the same protection as loca
 - [x] **TASK-5:** Add `*.sh text eol=lf`, so the bash scripts keep LF line endings in a Windows checkout and in the release.
 
 #### [NEW] `hc-claude-session.sh`
-- [ ] **TASK-6:** Write the bash version of the Claude Code hook (`SessionStart` and `SessionEnd`), with the same rules as `hc-claude-session.ps1`.
+- [x] **TASK-6:** Write the bash version of the Claude Code hook (`SessionStart` and `SessionEnd`), with the same rules as `hc-claude-session.ps1`.
   - It exits 0 quietly when `HC_TERMINAL_ID` is empty, the payload is empty or not JSON, `agent_id` is set (a subagent), or `session_id` is malformed. It reads the payload with `jq` and never writes to stdout.
   - **Root-shell check:** starting from the hook's parent, it walks up through `/proc/<pid>/status` (`PPid:`), at most 8 levels. It stops at the first process whose `/proc/<pid>/exe` ends in `/claude-code/bin/claude.exe` or whose name is `claude`. That process's parent must be the terminal's pid from `hc get $HC_TERMINAL_ID --json`.
   - **SessionStart** sets `claude.session=<id> claude.cwd=<cwd> claude.transcript=` with `hc label`.

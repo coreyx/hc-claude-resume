@@ -101,7 +101,7 @@ Spaces on another machine that Herdr connects to get the same protection as loca
 ### Release
 
 #### [NEW] `build-linux-release.ps1`
-- [ ] **TASK-9:** Build the Linux release file.
+- [x] **TASK-9:** Build the Linux release file.
   - The script builds `dist/hc-claude-resume-linux-<version>.tar.gz` with Windows' `tar`. It holds the two `.sh` files, with mode 755 and LF line endings, plus `README.md` and `CHANGELOG.md`.
   - It also writes `dist/SHA256SUMS`.
   - It refuses to run when the working tree has uncommitted changes to those files.

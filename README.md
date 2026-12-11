@@ -206,7 +206,7 @@ On each Linux machine: bash 4 or later, `jq`, and `hc` on `PATH` (it is there in
 
 ### Installing on a machine
 
-There's no installer for Linux; these are the steps, for an Ansible role or by hand. Each [release](https://github.com/coreyx/hc-claude-resume/releases) has a `hc-claude-resume-linux-<version>.tar.gz` holding the two scripts, with a `SHA256SUMS` file to check it against.
+There's no installer for Linux; these are the steps, for an Ansible role or by hand. Each [release](https://github.com/coreyx/hc-claude-resume/releases) has a `hc-claude-resume-linux-<version>.tar.gz`, with a `SHA256SUMS` file to check it against (`sha256sum -c SHA256SUMS`). It holds the two scripts, already executable, and the README and changelog, all at its top level, so it unpacks straight into the install folder. `build-linux-release.ps1 -Version <version>` builds it from the current commit.
 
 1. **The scripts.** Copy `hc-claude-session.sh` and `hc-claude-resume.sh` to `~/.claude/hooks/hc-claude-resume/` of the user the panes run as, executable (mode 755). The hook writes `hook.log` there, so the folder must be writable by that user.
 

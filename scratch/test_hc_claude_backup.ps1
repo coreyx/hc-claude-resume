@@ -141,6 +141,66 @@ try {
     $pane = & $folderPane @{ cwd = $folderA; foreground = @{ cwd = $folderB }; labels = @{ 'claude.session' = '00000000-0000-4000-8000-0000000000f1' } }
     Assert-Check 'folders: a session pane with no folder label keeps its starting folder as sessionFolder' ($pane.sessionFolder -eq $folderA -and $pane.folder -eq $folderB)
 
+    # --- 1b. Remote layouts --------------------------------------------------------
+    Write-Host '# Get-HcAllLayouts'
+    # A stand-in hc: three machines (one answers, one fails, one is disconnected), and
+    # this computer's document. Each machine's document uses its own bare ids.
+    $remoteDoc = @{ spaces = @(
+        @{ id = 'spr'; name = 'api'; folder = '/srv/app'; tabs = @(
+            @{ id = 'tbr'; name = ''; root = @{ id = 'rr'; type = 'row'; children = @(
+                @{ id = 'pr1'; type = 'block'; content = @{ terminal = 't1' } }
+                @{ id = 'pr2'; type = 'block'; content = @{ mod = 'board' } }
+            ) } }
+        ) }
+    ) } | ConvertTo-Json -Depth 20 -Compress
+    $prefixedDoc = @{ spaces = @(
+        @{ id = 'pre/sp9'; name = 'done'; folder = '/home'; tabs = @(@{ id = 'pre/tb9'; root = @{ id = 'pre/p9'; type = 'block'; content = @{ terminal = 'pre/t9' } } }) }
+    ) } | ConvertTo-Json -Depth 20 -Compress
+    $execCalls = [System.Collections.Generic.List[string]]::new()
+    $savedHc = $script:InvokeHc
+    $savedConnect = $script:InvokeHcConnect
+    $savedExec = $script:InvokeHcExec
+    $script:InvokeHc = {
+        param([string[]]$Arguments)
+        $global:LASTEXITCODE = 0
+        if ($Arguments[0] -eq 'machine') {
+            '{"machines":[{"name":"box","state":"connected"},{"name":"dead","state":"connected"},{"name":"off","state":"disconnected"},{"name":"pre","state":"connected"}]}'
+        }
+    }
+    $script:InvokeHcConnect = { param([string]$Request) '{"id":1,"jsonrpc":"2.0","result":{"value":{"spaces":[{"id":"sp1","name":"here","folder":"C:\\x","tabs":[]}]},"version":1}}' }
+    $script:InvokeHcExec = {
+        param([string]$Machine, [string]$Request)
+        $execCalls.Add($Machine)
+        switch ($Machine) {
+            'box' { $global:LASTEXITCODE = 0; '{"id":1,"jsonrpc":"2.0","result":{"value":' + $remoteDoc + ',"version":5}}' }
+            'pre' { $global:LASTEXITCODE = 0; '{"id":1,"jsonrpc":"2.0","result":{"value":' + $prefixedDoc + ',"version":5}}' }
+            default { $global:LASTEXITCODE = 1; 'hc: timed out after 20s' }
+        }
+    }
+    try {
+        $sources = @(Get-HcAllLayouts)
+        Assert-Check 'remote: this computer first, then every machine in hc machine ls order' ((($sources | ForEach-Object { if ($_.Machine) { $_.Machine } else { '(here)' } }) -join ',') -eq '(here),box,dead,off,pre')
+        Assert-Check 'remote: a disconnected machine isn''t contacted' (-not $execCalls.Contains('off') -and $execCalls.Count -eq 3)
+        $box = $sources[1]
+        $space = @($box.Layout.spaces)[0]
+        $tab = @($space.tabs)[0]
+        Assert-Check 'remote: a machine''s Space, tab, node ids and terminals get its prefix, and machine is set' (
+            $box.Reachable -and $space.id -eq 'box/spr' -and $space.machine -eq 'box' -and $tab.id -eq 'box/tbr' -and $tab.root.id -eq 'box/rr' -and
+            $tab.root.children[0].id -eq 'box/pr1' -and $tab.root.children[0].content.terminal -eq 'box/t1' -and -not $tab.root.children[1].content.PSObject.Properties['terminal'])
+        Assert-Check 'remote: the layout''s terminal list gives the prefixed addresses' ((@(Get-HcLayoutTerminals -Node $tab.root) -join ',') -eq 'box/t1')
+        Assert-Check 'remote: a failing machine is unreachable, with the reason' (-not $sources[2].Reachable -and $null -eq $sources[2].Layout -and $sources[2].Error -like '*no answer*')
+        Assert-Check 'remote: a disconnected machine is unreachable, with its state' (-not $sources[3].Reachable -and $sources[3].Error -eq 'it is disconnected')
+        $pre = @($sources[4].Layout.spaces)[0]
+        Assert-Check 'remote: ids that already have the prefix are left as they are' ($pre.id -eq 'pre/sp9' -and $pre.tabs[0].root.content.terminal -eq 'pre/t9' -and $pre.machine -eq 'pre')
+        Assert-Check 'remote: this computer''s document is unchanged' ($sources[0].Reachable -and $null -eq $sources[0].Machine -and @($sources[0].Layout.spaces)[0].id -eq 'sp1' -and -not @($sources[0].Layout.spaces)[0].PSObject.Properties['machine'])
+        $script:InvokeHc = { param([string[]]$Arguments) $global:LASTEXITCODE = 1 }
+        Assert-Check 'remote: when hc can''t list machines, only this computer is read' (@(Get-HcAllLayouts).Count -eq 1)
+    } finally {
+        $script:InvokeHc = $savedHc
+        $script:InvokeHcConnect = $savedConnect
+        $script:InvokeHcExec = $savedExec
+    }
+
     # --- 2. Settings ---------------------------------------------------------------
     Write-Host '# Get-HcClaudeBackupSettings'
     $configPath = Join-Path $work 'config.json'

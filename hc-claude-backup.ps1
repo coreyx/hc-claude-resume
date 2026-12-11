@@ -78,6 +78,10 @@ $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 # Every call to hc and herdr-app goes through these, so tests can record or fake them.
 $script:InvokeHc = { param([string[]]$Arguments) & hc @Arguments }
 $script:InvokeHcConnect = { param([string]$Request) $Request | & hc connect }
+# Another machine's herdr-core is read through that machine's own `hc connect`, run
+# there with `hc exec` over the SSH connection hc already keeps. The timeout bounds how
+# long an export waits for a machine that has stopped answering.
+$script:InvokeHcExec = { param([string]$Machine, [string]$Request) $Request | & hc exec --on $Machine --timeout 20 -i hc connect }
 # herdr-app.exe is a Windows GUI program. PowerShell waits for one, and keeps its
 # output, only when the output is piped; otherwise herdr-app fails writing to a closed pipe.
 $script:InvokeHerdrApp = { param([string[]]$Arguments) & herdr-app @Arguments 2>&1 | Out-String }
@@ -101,21 +105,140 @@ try {
     over `hc connect`. That works whether or not the Herdr window is open, and doesn't
     depend on where herdr-core keeps its state files.
 
+    Each herdr-core keeps the layout of its own Spaces, so a Space on another machine is
+    in that machine's document, not this computer's. With -Machine, the document is
+    read there, as that machine sees it: its ids and addresses are its own, without the
+    `<machine>/` prefix the window adds (Get-HcAllLayouts adds it).
+
+.PARAMETER Machine
+    A machine's name from `hc machine ls`. Default: this computer.
+
 .OUTPUTS
     The document's value: an object with a `spaces` array.
 #>
 function Get-HcLayoutDocument {
+    param([string]$Machine)
     $request = '{"jsonrpc":"2.0","id":1,"method":"doc.get","params":{"name":"herdr-app"}}'
-    $lines = & $script:InvokeHcConnect $request
+    $source = if ($Machine) { "hc exec --on $Machine hc connect" } else { 'hc connect' }
+    $lines = if ($Machine) { & $script:InvokeHcExec $Machine $request 2>$null } else { & $script:InvokeHcConnect $request }
     foreach ($line in @($lines)) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
-        $message = $line | ConvertFrom-Json
+        try { $message = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
         if ($message.id -ne 1) { continue }
-        if ($message.error) { throw "hc connect doc.get failed: $($message.error.message)" }
+        if ($message.error) { throw "$source doc.get failed: $($message.error.message)" }
         if (-not $message.result.value) { return [pscustomobject]@{ spaces = @() } }
         return $message.result.value
     }
-    throw 'hc connect returned no answer to doc.get'
+    throw "$source returned no answer to doc.get"
+}
+
+<#
+.SYNOPSIS
+    Lists the machines added to hc, with their connection state.
+
+.OUTPUTS
+    One object per machine, in `hc machine ls` order: Name and State ('connected' when
+    it can be reached now). Nothing when hc can't list them.
+#>
+function Get-HcMachines {
+    $json = & $script:InvokeHc @('machine', 'ls', '--json') 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $json) { return }
+    try { $listing = ($json -join "`n") | ConvertFrom-Json -ErrorAction Stop } catch { return }
+    foreach ($machine in @($listing.machines)) {
+        if (-not $machine.name) { continue }
+        [pscustomobject]@{ Name = [string]$machine.name; State = [string]$machine.state }
+    }
+}
+
+<#
+.SYNOPSIS
+    Prefixes one id or address with its machine, as the window names it: `<machine>/<id>`.
+.DESCRIPTION
+    An id that already has the prefix is left as it is, so the conversion is safe
+    whichever form a machine's document turns out to use.
+#>
+function Add-HcMachinePrefix {
+    param([string]$Id, [Parameter(Mandatory)][string]$Machine)
+    if (-not $Id -or $Id.StartsWith("$Machine/")) { return $Id }
+    return "$Machine/$Id"
+}
+
+<#
+.SYNOPSIS
+    Prefixes every id in a layout tree node, and the terminal each block shows, with the machine.
+#>
+function ConvertTo-HcMachineNode {
+    param($Node, [Parameter(Mandatory)][string]$Machine)
+    if (-not $Node) { return }
+    if ($Node.PSObject.Properties['id']) { $Node.id = Add-HcMachinePrefix -Id ([string]$Node.id) -Machine $Machine }
+    if ($Node.type -eq 'block') {
+        if ($Node.content -and $Node.content.PSObject.Properties['terminal'] -and $Node.content.terminal) {
+            $Node.content.terminal = Add-HcMachinePrefix -Id ([string]$Node.content.terminal) -Machine $Machine
+        }
+        return
+    }
+    foreach ($child in @($Node.children)) { ConvertTo-HcMachineNode -Node $child -Machine $Machine }
+}
+
+<#
+.SYNOPSIS
+    Converts a layout document read on another machine into the form the window uses.
+
+.DESCRIPTION
+    Space, tab and node ids and terminal addresses get the `<machine>/` prefix, and each
+    Space gets `machine`, so the rest of this script treats a remote Space exactly as it
+    would one listed in this computer's document: `hc get` and herdr-app take the
+    prefixed names. The document is copied first, so the one passed in is unchanged.
+#>
+function ConvertTo-HcMachineLayout {
+    param([Parameter(Mandatory)]$Layout, [Parameter(Mandatory)][string]$Machine)
+    $copy = ($Layout | ConvertTo-Json -Depth 64) | ConvertFrom-Json
+    foreach ($space in @($copy.spaces)) {
+        if (-not $space) { continue }
+        if ($space.PSObject.Properties['id']) { $space.id = Add-HcMachinePrefix -Id ([string]$space.id) -Machine $Machine }
+        $space | Add-Member -NotePropertyName machine -NotePropertyValue $Machine -Force
+        foreach ($tab in @($space.tabs)) {
+            if (-not $tab) { continue }
+            if ($tab.PSObject.Properties['id']) { $tab.id = Add-HcMachinePrefix -Id ([string]$tab.id) -Machine $Machine }
+            ConvertTo-HcMachineNode -Node $tab.root -Machine $Machine
+        }
+    }
+    if (-not $copy.PSObject.Properties['spaces'] -or $null -eq $copy.spaces) {
+        $copy | Add-Member -NotePropertyName spaces -NotePropertyValue @() -Force
+    }
+    return $copy
+}
+
+<#
+.SYNOPSIS
+    Reads the layout of this computer and of every machine added to hc.
+
+.DESCRIPTION
+    This computer's document is read first; failing to read it is an error, as before.
+    Then each machine in `hc machine ls` order: a connected one is read with
+    Get-HcLayoutDocument -Machine and converted with ConvertTo-HcMachineLayout. One that
+    isn't connected, doesn't answer within the timeout or answers with an error is
+    reported as unreachable rather than failing the whole read, so a server that is
+    down never stops a backup of everything else.
+
+.OUTPUTS
+    One hashtable per source: Machine ($null for this computer), Layout (with a `spaces`
+    array; $null when unreachable), Reachable and Error (the reason it wasn't read).
+#>
+function Get-HcAllLayouts {
+    @{ Machine = $null; Layout = (Get-HcLayoutDocument); Reachable = $true; Error = $null }
+    foreach ($machine in @(Get-HcMachines)) {
+        if ($machine.State -ne 'connected') {
+            @{ Machine = $machine.Name; Layout = $null; Reachable = $false; Error = "it is $(if ($machine.State) { $machine.State } else { 'not connected' })" }
+            continue
+        }
+        try {
+            $layout = ConvertTo-HcMachineLayout -Layout (Get-HcLayoutDocument -Machine $machine.Name) -Machine $machine.Name
+            @{ Machine = $machine.Name; Layout = $layout; Reachable = $true; Error = $null }
+        } catch {
+            @{ Machine = $machine.Name; Layout = $null; Reachable = $false; Error = $_.Exception.Message }
+        }
+    }
 }
 
 <#

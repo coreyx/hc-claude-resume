@@ -37,7 +37,7 @@ Spaces on another machine that Herdr connects to get the same protection as loca
 ### Remote Spaces in backups
 
 #### [MODIFY] `hc-claude-backup.ps1`
-- [ ] **TASK-1:** Read every connected machine's layout as well as this computer's.
+- [x] **TASK-1:** Read every connected machine's layout as well as this computer's.
   - `Get-HcMachines` returns the names of machines whose `hc machine ls --json` state is `connected`.
   - `Get-HcLayoutDocument -Machine <name>` sends the same `doc.get` through `hc exec --on <name> --timeout 20 -i hc connect`, using a new `$script:InvokeHcExec` hook point so tests can fake it.
   - `Get-HcAllLayouts` returns one entry per source: `@{ Machine = $null | '<name>'; Layout; Reachable; Error }`. Inside each remote layout, it rewrites Space ids, tab ids and terminal addresses as `<machine>/<id>`, and sets each Space's `machine` to the machine's name, so that later steps treat it the way the window does. An error or timeout gives `Reachable = $false` and the error text.

@@ -111,7 +111,7 @@ Spaces on another machine that Herdr connects to get the same protection as loca
 - [x] **TASK-10:** Ignore `dist/`.
 
 #### Release and hand-off (no file)
-- [ ] **TASK-11:** Publish the release, with your OK at each step.
+- [x] **TASK-11:** Publish the release, with your OK at each step.
   1. Scan the outgoing commits for private details.
   2. Push `main`.
   3. Run `prepare-release`, then tag.

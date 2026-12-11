@@ -60,7 +60,7 @@ Spaces on another machine that Herdr connects to get the same protection as loca
 ### Linux hook and resume step
 
 #### [NEW] `.gitattributes`
-- [ ] **TASK-5:** Add `*.sh text eol=lf`, so the bash scripts keep LF line endings in a Windows checkout and in the release.
+- [x] **TASK-5:** Add `*.sh text eol=lf`, so the bash scripts keep LF line endings in a Windows checkout and in the release.
 
 #### [NEW] `hc-claude-session.sh`
 - [ ] **TASK-6:** Write the bash version of the Claude Code hook (`SessionStart` and `SessionEnd`), with the same rules as `hc-claude-session.ps1`.

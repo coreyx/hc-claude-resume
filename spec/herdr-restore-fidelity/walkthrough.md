@@ -171,7 +171,7 @@ Problems found and fixed while testing:
 Every check that existed before this spec still passes in both scripts. That covers conversion, settings, export and retention, the split sequence, remote shells, the earlier live import, hook labeling, resume modes and the installer.
 
 ## Manual Verification
-Steps 1–4 and 6 were run in the live Herdr window, after reinstalling, in a throwaway Space that was closed afterwards.
+Steps 1–4 and 6 were run in the live Herdr window, after reinstalling, in a throwaway Space that was closed afterwards. Step 5 was run in Windows Sandbox and on a Linux server, so that the workstation's herdr-core kept running.
 
 1. **Reinstall.** Run `pwsh -NoProfile -File install.ps1` from this folder. `~/.claude/hooks/hc-claude-resume/` should now also hold `hc-claude-snapshot.ps1`.
    **Passed.** A second run kept the settings and added no second hook or profile step.
@@ -208,9 +208,25 @@ Steps 1–4 and 6 were run in the live Herdr window, after reinstalling, in a th
    - After the import, the new tab was first. The open tab's panes were the original two with a new terminal between them, named `middle`.
    - A second preview changed nothing.
 5. **New Claude session** (during the deferred stop/start test). In a pane, start `claude` and type nothing. Stop and start herdr-core. In `ask` mode, that pane should ask `Start a new Claude session in <folder>?`, and pressing Enter should start a new Claude there. During the same test, check whether the panes kept their terminal addresses (`$env:HC_TERMINAL_ID` in a pane, before and after).
-   **The new-Claude prompt isn't tested yet.** It needs Windows and PowerShell, and the planned test is in Windows Sandbox (`scratch/sandbox/`).
+   **Passed on Windows**, in Windows Sandbox with the kit in `scratch/sandbox/`. Herdr, herdr-core 0.1.22, PowerShell 7, Git and Claude Code were installed there, and so was this repo, in `ask` mode. One Space had two tabs:
+   - pane t1: `claude` with nothing typed;
+   - pane t2: `claude` with a one-line prompt and its answer;
+   - pane t3, to the right of t2: a shell moved to another folder.
 
-   **The herdr-core part passed**, on a Linux server that Herdr has as a second machine, so the workstation's core wasn't touched. herdr-core was 0.1.22, the same version as on the workstation. A throwaway Space had two tabs and three shells: one named, one moved to `/tmp`, all with Claude-style labels. There were also two `sleep` terminals, one with `--keep` and one without. herdr-core was stopped over SSH. Results:
+   A manual backup was taken, then `hc server stop` was run with the app open, and the app started the core again. Results:
+   - t1 asked `Start a new Claude session in <folder>? (session … had no conversation to resume)`. Enter started a new Claude there, with a new session id.
+   - t2 asked `Resume Claude session … in <folder>?`. Enter resumed it, with the earlier prompt and answer shown.
+   - t3 came back as a shell in the folder it had moved to.
+   - All three terminals kept their addresses, and the Space, tab and pane ids were unchanged.
+
+   Step 4 was then repeated in the Sandbox with the same backup: pane t3 and the first tab were closed, and the import was previewed and run.
+   - The preview listed the tab to create, with `new Claude session in <folder> (session … had no conversation to resume)`, and `add shell in <moved folder>, right of <folder>`.
+   - After the import, the new tab was first again. The shell was to the right of t2, in the moved folder.
+   - A second preview found nothing to do.
+
+   The first try hit a missing Visual C++ runtime in the fresh Sandbox, which stopped herdr-app with a system error dialog. The kit now installs the runtime (`ee23e11`). Herdr on a normal desktop already has it.
+
+   **The herdr-core part also passed on Linux**, on a server that Herdr has as a second machine, so the workstation's core wasn't touched. herdr-core was 0.1.22, the same version as on the workstation. A throwaway Space had two tabs and three shells: one named, one moved to `/tmp`, all with Claude-style labels. There were also two `sleep` terminals, one with `--keep` and one without. herdr-core was stopped over SSH. Results:
    - Terminal addresses were kept, so terminal matching works across a restart.
    - Labels were kept, `claude.session` and `claude.cwd` included.
    - Each kept terminal got a fresh shell in the folder its shell was last in (`/tmp` for the moved one).
@@ -222,7 +238,7 @@ Steps 1–4 and 6 were run in the live Herdr window, after reinstalling, in a th
    **Passed.** A shell moved to the repo's `spec` folder was saved there, with the repo as `startFolder`. The panes that hadn't moved got no `startFolder`.
 
 ## Follow-ups
-- **Terminal addresses across a herdr-core restart** were kept on the Linux server (manual step 5). The Windows run in the Sandbox will confirm it for Windows.
+- **Terminal addresses across a herdr-core restart** were kept on both Windows and Linux (manual step 5). Only a restart with the app open was tested. A restart with the app closed first wasn't tested.
 - **Remote Spaces aren't backed up.** Found in manual step 5: each machine's herdr-core holds the layout of its own Spaces, in its own `herdr-app` document, and the export reads only this computer's core. So a Space on another machine is in no backup, although the import can create one. The fix belongs in the planned remote-machine spec.
 - **Pane sizes are recorded after all.** Found in manual step 5: once a pane has been resized, its layout block has `size.weight`, and herdr-app has a `layout.resize --id --weight` command. The plan's finding that sizes can't be read is wrong. Restoring them is worth its own spec.
 - **Test runs start real snapshots.** The test scripts open real terminals, which load your profile, so each one can start a snapshot. If a test closes its terminal mid-snapshot, the lock can block snapshots for up to 2 minutes. That's harmless, but a test-only profile or `HOME` would avoid it.

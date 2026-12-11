@@ -72,7 +72,7 @@ Spaces on another machine that Herdr connects to get the same protection as loca
   - A missing `jq` or `hc` is logged and the hook exits 0, so it can never block a session.
 
 #### [NEW] `hc-claude-resume.sh`
-- [ ] **TASK-7:** Write the bash resume step, with the same decisions as `Get-HcClaudeResumeDecision`.
+- [x] **TASK-7:** Write the bash resume step, with the same decisions as `Get-HcClaudeResumeDecision`.
   - **When sourced** from `.bashrc`, it runs once, only in an interactive shell with `HC_TERMINAL_ID` set. It stays quiet unless it has something to offer.
   - **Mode:** `off`, `ask` (the default) or `all`, read with `jq` from `config.json` beside the script. A bad file or value gives `ask` and one warning line. `HC_CLAUDE_RESUME=0` turns it off.
   - **It skips when:** the shell was started by Claude (`CLAUDECODE` is set), the shell isn't the terminal's root shell (`$$` isn't the terminal's pid), or no session is recorded.

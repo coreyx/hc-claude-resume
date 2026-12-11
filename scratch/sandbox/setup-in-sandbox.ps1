@@ -25,6 +25,10 @@ try {
     Copy-Item "$kit\herdr-app" "$programs\herdr-app" -Recurse -Force
     Copy-Item "$kit\herdr-core" "$programs\herdr-core" -Recurse -Force
     Copy-Item "$kit\claude.exe" "$bin\claude.exe" -Force
+    Write-Host 'Installing the Visual C++ runtime'
+    $redist = Start-Process -FilePath "$kit\vc_redist.x64.exe" -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
+    # 3010 means installed, restart suggested; the Sandbox doesn't need one for this.
+    if ($redist.ExitCode -notin 0, 1638, 3010) { throw "The Visual C++ runtime failed to install (exit code $($redist.ExitCode))" }
     Write-Host 'Unpacking PowerShell 7'
     Expand-Archive -LiteralPath "$kit\pwsh.zip" -DestinationPath "$programs\pwsh" -Force
     Write-Host 'Unpacking Git for Windows'

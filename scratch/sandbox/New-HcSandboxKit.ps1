@@ -9,7 +9,8 @@
 
     The kit folder holds copies of this computer's Herdr app, hc and herdr-core, and
     Claude Code (each is a portable program), this repo's scripts, PowerShell 7 and
-    Git for Windows (portable; Claude Code on Windows needs Git Bash), plus the
+    Git for Windows (portable; Claude Code on Windows needs Git Bash), Microsoft's
+    Visual C++ runtime (herdr-app needs it, and a fresh Sandbox lacks it), plus the
     setup and job-runner scripts that run inside the Sandbox. PowerShell and Git are
     downloaded from their GitHub releases the first time, and reused after that.
 
@@ -70,7 +71,7 @@ function Save-HcReleaseAsset {
 }
 
 # Downloads are kept across rebuilds; everything else is copied fresh.
-Reset-HcKitFolder -Path $KitDir -Keep @('pwsh.zip', 'PortableGit.7z.exe')
+Reset-HcKitFolder -Path $KitDir -Keep @('pwsh.zip', 'PortableGit.7z.exe', 'vc_redist.x64.exe')
 Reset-HcKitFolder -Path $BridgeDir
 New-Item -ItemType Directory -Path (Join-Path $BridgeDir 'in'), (Join-Path $BridgeDir 'out') | Out-Null
 
@@ -92,6 +93,17 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'setup-in-sandbox.ps1'), (Join-P
 
 Save-HcReleaseAsset -Repository 'PowerShell/PowerShell' -Pattern 'PowerShell-*-win-x64.zip' -Destination (Join-Path $KitDir 'pwsh.zip')
 Save-HcReleaseAsset -Repository 'git-for-windows/git' -Pattern 'PortableGit-*-64-bit.7z.exe' -Destination (Join-Path $KitDir 'PortableGit.7z.exe')
+# A fresh Sandbox has no Visual C++ runtime, and herdr-app needs it (VCRUNTIME140.dll).
+$redist = Join-Path $KitDir 'vc_redist.x64.exe'
+if (-not (Test-Path -LiteralPath $redist)) {
+    Write-Host 'Downloading the Visual C++ runtime'
+    Invoke-WebRequest -Uri 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile $redist
+}
+$signature = Get-AuthenticodeSignature -LiteralPath $redist
+if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike 'CN=Microsoft Corporation,*') {
+    Remove-Item -LiteralPath $redist
+    throw 'The Visual C++ runtime download is not signed by Microsoft; removed it.'
+}
 
 $escape = { param([string]$Text) [Security.SecurityElement]::Escape($Text) }
 $wsb = @"

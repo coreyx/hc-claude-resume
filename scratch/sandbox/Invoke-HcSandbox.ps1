@@ -13,7 +13,7 @@
 .PARAMETER BridgeDir
     The bridge folder. Default: hcr-sandbox-bridge in the temp folder.
 .PARAMETER TimeoutSeconds
-    How long to wait for the script to finish. Default: 120.
+    How long the script may run before the runner ends it. Default: 120.
 
 .EXAMPLE
     pwsh -NoProfile -File scratch/sandbox/Invoke-HcSandbox.ps1 -Command 'hc ls'
@@ -28,11 +28,12 @@ $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath (Join-Path $BridgeDir 'out\setup.done'))) { throw "The Sandbox isn't set up yet: no setup.done in $BridgeDir\out." }
 $id = 'job-{0:yyyyMMdd-HHmmss-fff}' -f (Get-Date)
 $temp = Join-Path $BridgeDir "in\$id.tmp"
-Set-Content -LiteralPath $temp -Value $Command -Encoding utf8
+# The runner ends the job at this limit; the host waits a little longer for its output.
+Set-Content -LiteralPath $temp -Value ("# timeout: $TimeoutSeconds`n" + $Command) -Encoding utf8
 Rename-Item -LiteralPath $temp -NewName "$id.ps1"
 
 $done = Join-Path $BridgeDir "out\$id.done"
-$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds + 15)
 while (-not (Test-Path -LiteralPath $done)) {
     if ((Get-Date) -gt $deadline) { throw "No answer from the Sandbox within $TimeoutSeconds s (job $id)." }
     Start-Sleep -Milliseconds 300

@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-11
+
 ### Added
 - A Claude Code hook that records each Herdr pane's Claude session on its herdr-core terminal, as the labels `claude.session` and `claude.cwd`. It forgets the session when you quit Claude with `/exit`, Ctrl+D or by logging out.
 - A PowerShell profile step that resumes the recorded session when herdr-core brings a terminal back with a fresh shell after a stop/start or a reboot.
@@ -23,6 +25,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Backups keep pane names (set with Rename in a pane's right-click menu) and each pane's terminal address. An import gives restored panes their names back, and names matched panes that have none.
 - An import into an open Space moves restored tabs back to their place among its tabs.
 - More automatic snapshots: whenever a pane's shell starts (a new tab, a split or a recovered pane) and whenever you end a Claude session with `/exit`, Ctrl+D or by logging out. A session ended by stopping herdr-core doesn't start one. A lock file lets only one snapshot start at a time. The snapshot code is in a new script, `hc-claude-snapshot.ps1`, which the installer copies.
+- Linux machines that Herdr connects to: a bash hook (`hc-claude-session.sh`) and resume step (`hc-claude-resume.sh`, sourced from `~/.bashrc`) with the same modes, prompts and rules as on Windows. The README's "Remote machines" section has the install steps, for an Ansible role or by hand. Each release has a `hc-claude-resume-linux-<version>.tar.gz` with a `SHA256SUMS` file, built by `build-linux-release.ps1`.
+- Backups include the Spaces of every connected machine, read from that machine's herdr-core. A machine that can't be reached keeps its Spaces from the newest earlier backup, and the export says so.
+- An import asks each remote machine which of its sessions still have a transcript and where each was last, so a remote Claude pane with nothing typed comes back as a new Claude session. A Space on a machine that is down or removed from `hc` is skipped, with the reason.
+- `.gitattributes` keeps the shell scripts' line endings LF on every checkout.
+- A regression script for the Linux scripts, `scratch/test_hc_claude_remote.sh`, run with bash and `jq` (WSL works), and one for the release build, `scratch/test_build_linux_release.ps1`.
 
 ### Changed
 - `install.ps1` now updates `config.json` instead of overwriting it, so a flag changes only its own setting and a rerun without flags changes nothing. A `config.json` it can't read is saved as `config.json.bak-<timestamp>` and replaced.
@@ -39,3 +46,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A session moved with `/cd` is resumed instead of dropped. The resume step finds the transcript by session id, in whichever project folder holds it, and resumes in the session's folder as the transcript records it.
 - A session whose Claude ran commands in a subfolder resumes in the session's folder, not the subfolder.
 - The hook no longer records the transcript path (`claude.transcript`), which could go stale after `/cd` or name a file that never existed. It blanks the label instead.
+
+[Unreleased]: https://github.com/coreyx/hc-claude-resume/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/coreyx/hc-claude-resume/releases/tag/v0.1.0

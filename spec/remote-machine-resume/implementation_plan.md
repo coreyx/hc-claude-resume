@@ -88,7 +88,7 @@ Spaces on another machine that Herdr connects to get the same protection as loca
 ### Documentation
 
 #### [MODIFY] `README.md`
-- [ ] **TASK-8:** Add a "Remote machines" section.
+- [x] **TASK-8:** Add a "Remote machines" section.
   - What the export and import do with remote Spaces: carried-over Spaces, skipped machines, and the check on the remote machine.
   - **Requirements on the remote machine:** bash 4 or later, `jq`, and `hc`.
   - **What to install, for an Ansible role or by hand:**

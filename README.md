@@ -12,6 +12,8 @@ hc-claude-resume adds the missing piece on your side, without changing Herdr:
 
 It's for Windows, with PowerShell 7 (`pwsh`) as the pane shell. It was built against herdr-core 0.1.22 and herdr-app 0.1.17.
 
+Spaces on Linux machines that Herdr connects to get the same protection, through a bash version of the hook and the resume step (`hc-claude-session.sh` and `hc-claude-resume.sh`) installed on each machine. Backups taken on Windows include those Spaces. See [Remote machines](#remote-machines).
+
 ## Install
 
 From this folder:
@@ -116,7 +118,7 @@ The automatic resume depends on herdr-core bringing your terminals back with the
 
 ### What a backup holds
 
-A backup is a JSON file with every Space in the Herdr window: its name, folder and machine, its tabs in order with their names, and each tab's panes as they're split. For each pane it keeps:
+A backup is a JSON file with every Space in the Herdr window, on this computer and on each machine added to `hc` (see [Remote machines](#remote-machines)): its name, folder and machine, its tabs in order with their names, and each tab's panes as they're split. For each pane it keeps:
 
 - the folder its shell is in, which follows `cd` and `Set-Location`, and, when that's not where its terminal started, the starting folder too;
 - its terminal's address, such as `t1x`, which tells apart panes that started in the same folder;
@@ -160,12 +162,13 @@ For each Space in the backup, the preview says what it would do, and how many of
 
 Most tabs have no name, so an open tab is matched to a backed-up one by the terminals it still shows, then by name, then by a running session, and only then by its position. Each open tab is matched once. So closing a Space's first tab brings that tab back, instead of filling the tab that moved into its place.
 - **skip**: the Space is open and nothing is missing.
+- **skip: `<machine>` can't be reached** or **isn't added**: the Space is on another machine that is down or has been removed from `hc`, so nothing can be made there. This holds even with `-All`.
 
 Then run the same command without `-WhatIf` to do it. New Spaces and tabs are created without switching your view to them. Each new pane changes to the folder its shell was in and gets its name back, and a pane with a session runs `claude --resume <id>` in the session's folder.
 
 In a tab that's open, the panes are matched one by one, so a pane that's still there is never added twice:
 
-- **A pane with a conversation** (a session with a transcript, or any remote session) comes back if no live terminal carries its session.
+- **A pane with a conversation** (a session with a transcript) comes back if no live terminal carries its session.
 - **A pane without one** (a shell, or a Claude pane with nothing typed yet) is matched to the tab's other panes: first by its terminal, then by its name, then by the folder its shell is in now, then by order. Only the ones left over come back, a Claude pane as a new Claude session and a shell as a shell.
 - **Placement:** a restored pane goes beside its old neighbor, split the same way: right of it in a row, below it in a column, swapped to come first if it came first before. With no neighbor left in its row or column, it goes at the right of the tab. Herdr gives it its default size.
 - **Names:** a pane that's still there but has no name gets its old name back. A pane you've renamed since keeps the name you gave it.
@@ -182,7 +185,77 @@ Things to know:
 
 - **The Herdr window must be open.** The import creates Spaces, tabs and panes through `herdr-app`. If it isn't running, the import stops and says so.
 - **A session whose transcript is gone** comes back as a new Claude session in its folder, since Claude was running there but has nothing to resume.
-- **Remote Spaces** are created on their machine. Sessions on a remote machine are only in a backup if something labeled them there, and this tool doesn't install a hook on remote machines yet. When a remote pane does carry a session, the import resumes it if the new pane's shell is `bash`, `zsh` or `sh`; otherwise the pane is left as a shell.
+- **Remote Spaces** are created on their machine, and an open one is filled like a local one. See [Remote machines](#remote-machines).
+
+## Remote machines
+
+Herdr can show Spaces from other machines that `hc` reaches over SSH (`hc machine add`). Each machine's herdr-core keeps its own terminals and its own Spaces, so the parts that run in a pane's shell have to be installed there too. This covers Linux machines with bash.
+
+### What it does there
+
+- **Resume:** after that machine's herdr-core restarts, its panes pick up their Claude sessions the same way as on Windows, with the same [modes](#resume-modes), prompts and [rules](#what-gets-resumed).
+- **Backups:** the export on Windows reads each connected machine's layout as well as this computer's, so a backup holds the Spaces of every machine, this computer's first. A remote pane's session folder is its `claude.cwd` label. The Linux side takes no snapshots of its own: a change there is saved by the next snapshot on Windows.
+- **A machine that can't be reached** keeps the Spaces it had in the newest earlier backup. The export says so (in `hook.log` for an automatic snapshot), for example `<machine> couldn't be reached (...); kept its 2 Spaces from auto-<date>-<time>.json`. Without that, a snapshot taken while the machine is down would drop its Spaces. A machine that doesn't answer within 20 seconds counts as unreachable, so a snapshot can take that much longer while one is down.
+- **Restoring:** the import asks each reachable machine, once, which of its missing sessions still have a transcript, and where each was last. One with a transcript is resumed in that folder; one without, a Claude pane with nothing typed yet, gets a new Claude session. When the machine can't answer (the scripts aren't installed there, say), the import resumes the session anyway and the preview adds `(not checked on <machine>)`. Commands are sent only when the new pane's shell is `bash`, `zsh` or `sh`; otherwise the pane is left as a shell.
+
+Remote Spaces are matched by machine name, as `hc machine ls` shows it. Renaming a machine in `hc` makes an import treat its open Spaces as missing.
+
+### Requirements
+
+On each Linux machine: bash 4 or later, `jq`, and `hc` on `PATH` (it is there in herdr-core terminals). Claude Code must be the one that runs in the panes, installed the usual way.
+
+### Installing on a machine
+
+There's no installer for Linux; these are the steps, for an Ansible role or by hand. Each [release](https://github.com/coreyx/hc-claude-resume/releases) has a `hc-claude-resume-linux-<version>.tar.gz` holding the two scripts, with a `SHA256SUMS` file to check it against.
+
+1. **The scripts.** Copy `hc-claude-session.sh` and `hc-claude-resume.sh` to `~/.claude/hooks/hc-claude-resume/` of the user the panes run as, executable (mode 755). The hook writes `hook.log` there, so the folder must be writable by that user.
+
+2. **The hooks.** On a machine whose Claude Code settings are managed, give the hooks a file of their own, `/etc/claude-code/managed-settings.d/hc-claude-resume.json`. Claude Code merges hooks from every settings file. The command needs the script's absolute path:
+
+   ```json
+   {
+     "hooks": {
+       "SessionStart": [
+         { "hooks": [{ "type": "command", "command": "/home/<user>/.claude/hooks/hc-claude-resume/hc-claude-session.sh", "timeout": 10 }] }
+       ],
+       "SessionEnd": [
+         { "hooks": [{ "type": "command", "command": "/home/<user>/.claude/hooks/hc-claude-resume/hc-claude-session.sh", "timeout": 10 }] }
+       ]
+     }
+   }
+   ```
+
+   On a machine without managed settings, put the same `hooks` key in `~/.claude/settings.json` instead, next to any hooks already there.
+
+3. **The resume step.** Add this block to the user's `~/.bashrc`. It runs only in interactive shells inside a herdr-core terminal:
+
+   ```bash
+   # >>> hc-claude-resume >>>
+   if [[ $- == *i* && -n "${HC_TERMINAL_ID:-}" && -f ~/.claude/hooks/hc-claude-resume/hc-claude-resume.sh ]]; then
+       source ~/.claude/hooks/hc-claude-resume/hc-claude-resume.sh
+   fi
+   # <<< hc-claude-resume <<<
+   ```
+
+4. **The mode (optional).** To use a mode other than `ask`, write `~/.claude/hooks/hc-claude-resume/config.json`, for example `{ "mode": "all" }`. The snapshot settings don't apply on Linux.
+
+### Checking it
+
+Start `claude` in a new pane on the machine, then, from anywhere:
+
+```bash
+hc get <machine>/<terminal> --json
+```
+
+Its `labels` should show `claude.session` and `claude.cwd`. On the machine, `~/.claude/hooks/hc-claude-resume/hook.log` should have a line ending `labeled (source=startup)`. If it says `skipped`, the rest of the line says why; if there's no line at all, Claude Code didn't run the hook, so check the settings file. Quitting with `/exit` should clear the labels.
+
+To check what the import would learn from the machine, run the check yourself:
+
+```bash
+hc exec --on <machine> bash .claude/hooks/hc-claude-resume/hc-claude-resume.sh --check <session id>
+```
+
+It prints the id, the transcript (or `none`) and the session's folder, separated by tabs.
 
 ## Settings
 
@@ -244,4 +317,10 @@ The script needs `hc` on `PATH` and a running herdr-core. It creates and removes
 pwsh -NoProfile -File scratch/test_hc_claude_backup.ps1
 ```
 
-The backup checks use synthetic layouts, labels and transcripts in a temp folder. They also need the Herdr window open: they import small backups into throwaway Spaces named `hcb-test-<id>`, created without switching your view, close a pane and a tab in one to restore them, and close each Space again. Closed Spaces show up in Herdr's recently closed list. They create and remove a throwaway terminal named `hcb-hook-test`, and run the installer only against a temp home.
+The backup checks use synthetic layouts, labels, machines and transcripts in a temp folder, with a stand-in for `hc exec` on other machines. They also need the Herdr window open: they import small backups into throwaway Spaces named `hcb-test-<id>`, created without switching your view, close a pane and a tab in one to restore them, and close each Space again. Closed Spaces show up in Herdr's recently closed list. They create and remove a throwaway terminal named `hcb-hook-test`, and run the installer only against a temp home.
+
+```bash
+bash scratch/test_hc_claude_remote.sh
+```
+
+The Linux scripts' checks run on Linux with bash and `jq`; WSL works (`wsl bash scratch/test_hc_claude_remote.sh` from this folder). They need no herdr-core: a stand-in `hc`, a fake `/proc` tree and a fake Claude projects folder live in a temp folder, and `script` gives the prompt a terminal to answer in.

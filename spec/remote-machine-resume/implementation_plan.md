@@ -108,7 +108,7 @@ Spaces on another machine that Herdr connects to get the same protection as loca
   - It takes `-Version`.
 
 #### [MODIFY] `.gitignore`
-- [ ] **TASK-10:** Ignore `dist/`.
+- [x] **TASK-10:** Ignore `dist/`.
 
 #### Release and hand-off (no file)
 - [ ] **TASK-11:** Publish the release, with your OK at each step.

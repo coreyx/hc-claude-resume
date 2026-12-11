@@ -1,1 +1,3 @@
 hook.log
+# Release files built by build-linux-release.ps1; they are attached to GitHub releases, not committed.
+dist/

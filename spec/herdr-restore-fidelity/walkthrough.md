@@ -208,12 +208,23 @@ Steps 1–4 and 6 were run in the live Herdr window, after reinstalling, in a th
    - After the import, the new tab was first. The open tab's panes were the original two with a new terminal between them, named `middle`.
    - A second preview changed nothing.
 5. **New Claude session** (during the deferred stop/start test). In a pane, start `claude` and type nothing. Stop and start herdr-core. In `ask` mode, that pane should ask `Start a new Claude session in <folder>?`, and pressing Enter should start a new Claude there. During the same test, check whether the panes kept their terminal addresses (`$env:HC_TERMINAL_ID` in a pane, before and after).
-   **Not run yet**: it waits for the deferred stop/start test.
+   **The new-Claude prompt isn't tested yet.** It needs Windows and PowerShell, and the planned test is in Windows Sandbox (`scratch/sandbox/`).
+
+   **The herdr-core part passed**, on a Linux server that Herdr has as a second machine, so the workstation's core wasn't touched. herdr-core was 0.1.22, the same version as on the workstation. A throwaway Space had two tabs and three shells: one named, one moved to `/tmp`, all with Claude-style labels. There were also two `sleep` terminals, one with `--keep` and one without. herdr-core was stopped over SSH. Results:
+   - Terminal addresses were kept, so terminal matching works across a restart.
+   - Labels were kept, `claude.session` and `claude.cwd` included.
+   - Each kept terminal got a fresh shell in the folder its shell was last in (`/tmp` for the moved one).
+   - The terminal without `--keep` ended, with reason `server_stop`.
+   - The Space, its tabs, its pane ids and the pane's name were kept in the app.
+   - Screen contents were lost, as expected.
+   - While the Herdr app is connected, it restarts a stopped core within seconds. To keep a core stopped, close the app first.
 6. **Current folder** (revision 2). In a pane, `Set-Location` to another folder, then take a manual backup. That pane's `folder` in the file should be the new folder, with its starting folder as `startFolder`.
    **Passed.** A shell moved to the repo's `spec` folder was saved there, with the repo as `startFolder`. The panes that hadn't moved got no `startFolder`.
 
 ## Follow-ups
-- **Terminal addresses across a herdr-core restart** are unverified (manual step 5). If herdr-core assigns new ones, matching falls back to name, folder and order until the next snapshot records the new addresses.
+- **Terminal addresses across a herdr-core restart** were kept on the Linux server (manual step 5). The Windows run in the Sandbox will confirm it for Windows.
+- **Remote Spaces aren't backed up.** Found in manual step 5: each machine's herdr-core holds the layout of its own Spaces, in its own `herdr-app` document, and the export reads only this computer's core. So a Space on another machine is in no backup, although the import can create one. The fix belongs in the planned remote-machine spec.
+- **Pane sizes are recorded after all.** Found in manual step 5: once a pane has been resized, its layout block has `size.weight`, and herdr-app has a `layout.resize --id --weight` command. The plan's finding that sizes can't be read is wrong. Restoring them is worth its own spec.
 - **Test runs start real snapshots.** The test scripts open real terminals, which load your profile, so each one can start a snapshot. If a test closes its terminal mid-snapshot, the lock can block snapshots for up to 2 minutes. That's harmless, but a test-only profile or `HOME` would avoid it.
 - **Recently closed list.** The backup tests' throwaway Spaces show up in Herdr's recently closed Spaces.
 - **Remote machines** stay with the planned remote-machine spec: a bash hook, and `install.ps1 -Machine`.

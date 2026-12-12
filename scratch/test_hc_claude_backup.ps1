@@ -79,13 +79,13 @@ try {
                     ) }
                 ) } }
             ) }
-            @{ id = 'sp2'; name = ''; folder = $folderB; tabs = @(
-                @{ id = 'tb2'; name = ''; root = @{ id = 'tb2'; type = 'row'; children = @(
+            @{ name = ''; folder = $folderB; tabs = @(
+                @{ name = ''; root = @{ id = 'tb2'; type = 'row'; children = @(
                     @{ id = 'p5'; type = 'block'; content = @{ terminal = 't5' } }
                 ) } }
             ) }
-            @{ id = 'sp3'; name = 'remote'; folder = '/srv/app'; machine = 'box'; tabs = @(
-                @{ id = 'tb3'; name = ''; root = @{ id = 'tb3'; type = 'row'; children = @(
+            @{ id = 'box/sp3'; name = 'remote'; folder = '/srv/app'; machine = 'box'; tabs = @(
+                @{ id = 'box/tb3'; name = ''; root = @{ id = 'tb3'; type = 'row'; children = @(
                     @{ id = 'p6'; type = 'block'; content = @{ terminal = 'box/t1' } }
                 ) } }
             ) }
@@ -118,7 +118,14 @@ try {
     $renamed.spaces[0].tabs[0].root.children[1].children[0].name = 'renamed'
     Assert-Check 'backup: renaming a pane changes the fingerprint' ((Get-HcBackupFingerprint -Backup $renamed) -ne (Get-HcBackupFingerprint -Backup $backup))
     $text = $backup | ConvertTo-Json -Depth 30
-    Assert-Check 'backup: no layout ids are kept' (-not ($text -match '"(sp1|tb1|p1|c1)"'))
+    Assert-Check 'backup: no pane or split ids are kept' (-not ($text -match '"(p1|p2|c1|tb3)"') -and -not $root.Contains('id') -and -not $panes[0].Contains('id'))
+    Assert-Check 'ids: each Space and tab keeps its id, first, and a remote one keeps its machine prefix' (
+        $spaces[0].id -eq 'sp1' -and $spaces[0].tabs[0].id -eq 'tb1' -and $spaces[2].id -eq 'box/sp3' -and $spaces[2].tabs[0].id -eq 'box/tb3' -and
+        @($spaces[0].Keys)[0] -eq 'id' -and @($spaces[0].tabs[0].Keys)[0] -eq 'id') "(keys $(@($spaces[0].Keys) -join ','))"
+    Assert-Check 'ids: a Space or tab with no id in the layout gets no id' (-not $spaces[1].Contains('id') -and -not $spaces[1].tabs[0].Contains('id'))
+    $noIds = ($backup | ConvertTo-Json -Depth 50) | ConvertFrom-Json
+    $noIds.spaces[0].PSObject.Properties.Remove('id')
+    Assert-Check 'ids: a Space id counts in the fingerprint' ((Get-HcBackupFingerprint -Backup $noIds) -ne (Get-HcBackupFingerprint -Backup $backup))
     Assert-Check "backup: each pane keeps its terminal, a closed one's included" ($panes[0].terminal -eq 't1' -and $panes[2].terminal -eq 'tgone' -and $remotePane.terminal -eq 'box/t1')
     $moved = ($backup | ConvertTo-Json -Depth 50) | ConvertFrom-Json
     $moved.spaces[0].tabs[0].root.children[0].terminal = 't99'

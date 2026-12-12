@@ -434,9 +434,16 @@ function ConvertTo-HcClaudeBackup {
         $machine = Get-HcSpaceMachine -Space $space
         $tabs = @(foreach ($tab in @($space.tabs)) {
             $root = ConvertTo-HcBackupNode -Node $tab.root -Terminals $Terminals -SpaceFolder ([string]$space.folder) -Machine $machine -ProjectsRoot $ProjectsRoot
-            if ($root) { [ordered]@{ name = [string]$tab.name; root = $root } }
+            if ($root) {
+                $entry = [ordered]@{ name = [string]$tab.name; root = $root }
+                # Ids let an import find a tab or Space again after it is renamed (-MatchRenamed).
+                if ($tab.PSObject.Properties['id'] -and $tab.id) { $entry.Insert(0, 'id', [string]$tab.id) }
+                $entry
+            }
         })
-        [ordered]@{ name = [string]$space.name; folder = [string]$space.folder; machine = $machine; tabs = $tabs }
+        $entry = [ordered]@{ name = [string]$space.name; folder = [string]$space.folder; machine = $machine; tabs = $tabs }
+        if ($space.PSObject.Properties['id'] -and $space.id) { $entry.Insert(0, 'id', [string]$space.id) }
+        $entry
     })
     return [ordered]@{
         format  = $script:BackupFormat

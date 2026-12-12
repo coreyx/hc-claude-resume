@@ -186,6 +186,7 @@ Things to know:
 - **The Herdr window must be open.** The import creates Spaces, tabs and panes through `herdr-app`. If it isn't running, the import stops and says so.
 - **A session whose transcript is gone** comes back as a new Claude session in its folder, since Claude was running there but has nothing to resume.
 - **Remote Spaces** are created on their machine, and an open one is filled like a local one. See [Remote machines](#remote-machines).
+- **A Space renamed or moved to another folder since the backup** counts as missing, because Spaces are matched by name, folder and machine. The import creates it again under its old name, beside the renamed one, and panes whose sessions are still running come back as shells. Preview with `-WhatIf` first: a `create` for a Space you know is open means this happened. Then use a backup taken after the change, or rename the Space back before importing.
 
 ## Remote machines
 

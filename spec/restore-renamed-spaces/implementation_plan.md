@@ -58,7 +58,7 @@ With a new switch, `-MatchRenamed`, an import recognizes a Space that was rename
   - With `-MatchRenamed`, on `skip` and `fill` lines, `open` becomes `open as '<new name>'` when the open Space's name differs, `open in <new folder>` when its folder differs (`Test-HcSameFolder` false), or `open as '<new name>' in <new folder>` when both differ. For example: `Space 'api' in <folder>: open as 'api-v2', 1 of 2 sessions running; resume 1 session(s) in open tabs`.
   - Without it, a `create` line with an `$entry.Hint` ends with `(open as '<new name>'? add -MatchRenamed to fill it instead)`, using `in <folder>` in the same way when the folder differs.
   - The import itself sends no `space.rename`: the Space keeps its current name and folder.
-- [ ] **TASK-6:** Add the `-MatchRenamed` switch to the script's parameters and to `Import-HcClaudeBackup`, which passes it to `Get-HcClaudeImportPlan` for the preview and for the run. It's valid only with `-Import`, like `-All` and `-WhatIf`, and the comment-based help says what it does. When `Import-HcClaudeBackup` re-reads the layout before each Space's panes are started, the Space it fills is the one the plan matched, by its id, so a renamed Space isn't looked up again by name.
+- [x] **TASK-6:** Add the `-MatchRenamed` switch to the script's parameters and to `Import-HcClaudeBackup`, which passes it to `Get-HcClaudeImportPlan` for the preview and for the run. It's valid only with `-Import`, like `-All` and `-WhatIf`, and the comment-based help says what it does. When `Import-HcClaudeBackup` re-reads the layout before each Space's panes are started, the Space it fills is the one the plan matched, by its id, so a renamed Space isn't looked up again by name.
 
 ### Docs
 

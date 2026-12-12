@@ -572,6 +572,11 @@ try {
     $line = & $firstLine (& $planWith $fromFile (& $openLayout @((& $openSpace 'sp1' 'alpha' ($folderA.ToUpper() + '\') @('t1', 't2')))) -MatchRenamed)
     Assert-Check 'preview: a match by name says just open, as before' ($line -like "Space 'alpha' in ${folderA}: open, *") "(got $line)"
 
+    # The switch on the command line: refused without -Import, before anything is read or written.
+    $cliOut = pwsh -NoProfile -File (Join-Path $repo 'hc-claude-backup.ps1') -Export -MatchRenamed -BackupDir (Join-Path $work 'cli-backups') 2>&1 | Out-String
+    Assert-Check 'cli: -MatchRenamed without -Import is refused' (
+        $LASTEXITCODE -eq 1 -and $cliOut -match '-MatchRenamed works only with -Import' -and -not (Test-Path (Join-Path $work 'cli-backups'))) "(got $cliOut)"
+
     Write-Host '# Get-HcRemoteSessionInfo'
     # A stand-in for `hc exec --on`: records the argv and answers as the Linux --check does.
     $idBlank = '00000000-0000-4000-8000-0000000000b1'

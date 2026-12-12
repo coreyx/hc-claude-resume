@@ -19,6 +19,9 @@
     are gone, matched pane by pane and placed beside their old neighbors, with their
     names. A pane whose session has no transcript gets a new Claude session. -WhatIf
     shows the plan without changing anything; -All recreates every Space in full.
+    An open Space is matched by its name, folder and machine; with -MatchRenamed it
+    is also matched by its id or its terminals, so a Space renamed or moved since the
+    backup is filled rather than created again under its old name.
     A session that any live terminal carries is running, and is never resumed again,
     even with -All. The Herdr window must be open, since Spaces, tabs and panes are
     made with herdr-app; -Export and -WhatIf work without it.
@@ -37,6 +40,12 @@
     The backup file to restore from.
 .PARAMETER All
     With -Import: recreate every Space in full, even ones that are open.
+.PARAMETER MatchRenamed
+    With -Import: also match open Spaces and tabs by their ids (recorded in backups
+    from this version on), and Spaces by their terminals and running sessions, so one
+    renamed or moved to another folder since the backup is filled. The Space keeps its
+    new name and folder. Without it, a renamed Space counts as missing and is created
+    again, and the preview points out an open Space it looks like.
 .PARAMETER WhatIf
     With -Import: print the plan and change nothing.
 .PARAMETER ClaudeCommand
@@ -54,6 +63,8 @@
     pwsh -NoProfile -File hc-claude-backup.ps1 -Export
 .EXAMPLE
     pwsh -NoProfile -File hc-claude-backup.ps1 -Import ~/.hc-claude-resume/backups/auto-20261203-101500.json -WhatIf
+.EXAMPLE
+    pwsh -NoProfile -File hc-claude-backup.ps1 -Import ~/.hc-claude-resume/backups/auto-20261203-101500.json -MatchRenamed -WhatIf
 #>
 param(
     [switch]$Export,
@@ -61,6 +72,7 @@ param(
     [switch]$Auto,
     [string]$Import,
     [switch]$All,
+    [switch]$MatchRenamed,
     [switch]$WhatIf,
     [string]$ClaudeCommand = 'claude',
     [string]$BackupDir,
@@ -1906,6 +1918,8 @@ function Get-HcBackupRemoteSessions {
     The backup file.
 .PARAMETER All
     Create every Space, open or not.
+.PARAMETER MatchRenamed
+    Match renamed and moved Spaces and tabs too; see Get-HcClaudeImportPlan.
 .PARAMETER WhatIf
     Print the plan and change nothing.
 .PARAMETER ClaudeCommand
@@ -1920,6 +1934,7 @@ function Import-HcClaudeBackup {
     param(
         [Parameter(Mandatory)][string]$Path,
         [switch]$All,
+        [switch]$MatchRenamed,
         [switch]$WhatIf,
         [string]$ClaudeCommand = 'claude',
         [string]$ProjectsRoot
@@ -1940,7 +1955,7 @@ function Import-HcClaudeBackup {
     $open = $joined.Layout
     $live = Get-HcLiveTerminals -Open $open
     $remoteSessions = Get-HcBackupRemoteSessions -Backup $backup -Machines $joined.Machines -Present (Get-HcPresentSessions -Live $live)
-    $plan = @(Get-HcClaudeImportPlan -Backup $backup -Open $open -Live $live -ProjectsRoot $ProjectsRoot -All:$All -Machines $joined.Machines -RemoteSessions $remoteSessions)
+    $plan = @(Get-HcClaudeImportPlan -Backup $backup -Open $open -Live $live -ProjectsRoot $ProjectsRoot -All:$All -MatchRenamed:$MatchRenamed -Machines $joined.Machines -RemoteSessions $remoteSessions)
     $lines = [System.Collections.Generic.List[string]]::new()
     foreach ($line in Format-HcClaudeImportPlan -Plan $plan) { $lines.Add($line) }
     if ($WhatIf) { return @{ Plan = $plan; Lines = $lines } }
@@ -2077,9 +2092,9 @@ function Invoke-HcClaudeBackupExport {
     Runs -Import from the command line: prints the plan, then what was done.
 #>
 function Invoke-HcClaudeBackupImport {
-    param([Parameter(Mandatory)][string]$Path, [switch]$All, [switch]$WhatIf, [string]$ClaudeCommand = 'claude')
+    param([Parameter(Mandatory)][string]$Path, [switch]$All, [switch]$MatchRenamed, [switch]$WhatIf, [string]$ClaudeCommand = 'claude')
     try {
-        $result = Import-HcClaudeBackup -Path $Path -All:$All -WhatIf:$WhatIf -ClaudeCommand $ClaudeCommand
+        $result = Import-HcClaudeBackup -Path $Path -All:$All -MatchRenamed:$MatchRenamed -WhatIf:$WhatIf -ClaudeCommand $ClaudeCommand
     } catch {
         Write-Host "hc-claude-backup: import failed: $($_.Exception.Message)"
         exit 1
@@ -2092,8 +2107,12 @@ if ($Export -and $Import) {
     Write-Host 'hc-claude-backup: use -Export or -Import, not both.'
     exit 1
 }
+if ($MatchRenamed -and -not $Import) {
+    Write-Host 'hc-claude-backup: -MatchRenamed works only with -Import.'
+    exit 1
+}
 if ($Export) {
     Invoke-HcClaudeBackupExport -Path $Path -Auto:$Auto
 } elseif ($Import) {
-    Invoke-HcClaudeBackupImport -Path $Import -All:$All -WhatIf:$WhatIf -ClaudeCommand $ClaudeCommand
+    Invoke-HcClaudeBackupImport -Path $Import -All:$All -MatchRenamed:$MatchRenamed -WhatIf:$WhatIf -ClaudeCommand $ClaudeCommand
 }

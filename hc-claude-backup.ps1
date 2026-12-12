@@ -1208,13 +1208,95 @@ function Get-HcOpenTabMatches {
 
 <#
 .SYNOPSIS
+    Finds the open Space that a backed-up Space has become, even after a rename or a change of folder.
+
+.DESCRIPTION
+    Matching by name, folder and machine alone takes a renamed Space for a missing
+    one, so an import would build a second copy under the old name. This looks only
+    at open Spaces on the backed-up Space's machine that aren't claimed yet, and
+    tries, in order:
+      id        - the open Space has the backed-up Space's id. Herdr keeps a Space's
+                  id when it's renamed.
+      terminals - for backups without ids: the open Space holds a terminal that a
+                  backed-up pane recorded, and that terminal started in the pane's
+                  starting folder (the same test Get-HcOpenTabMatches uses for
+                  tabs); or it holds the terminal a backed-up session is running in.
+      name      - same name, folder and machine, as an import without -MatchRenamed
+                  matches.
+    Each rule is tried against every open Space before the next, so an id match
+    anywhere beats a terminal match elsewhere.
+
+.PARAMETER Space
+    The backed-up Space.
+.PARAMETER Open
+    The current layout document.
+.PARAMETER Live
+    Address to `hc get` record for the live terminals.
+.PARAMETER Present
+    Session id to the address of the terminal carrying it, from Get-HcPresentSessions.
+.PARAMETER Claimed
+    Ids of open Spaces already matched to another backed-up Space; those are passed over.
+
+.OUTPUTS
+    @{ OpenSpace; MatchedBy = 'id' | 'terminals' | 'name' }, or $null when nothing matches.
+#>
+function Find-HcOpenSpace {
+    param(
+        [Parameter(Mandatory)]$Space,
+        [Parameter(Mandatory)]$Open,
+        [Parameter(Mandatory)][hashtable]$Live,
+        [Parameter(Mandatory)][hashtable]$Present,
+        [hashtable]$Claimed = @{}
+    )
+
+    $machine = if ($Space.machine) { [string]$Space.machine } else { $null }
+    $candidates = @(@($Open.spaces) | Where-Object { $_ -and (Get-HcSpaceMachine -Space $_) -eq $machine -and -not $Claimed.ContainsKey([string]$_.id) })
+    if ($candidates.Count -eq 0) { return $null }
+
+    $spaceId = if ($Space -is [System.Collections.IDictionary]) { [string]$Space['id'] } elseif ($Space.PSObject.Properties['id']) { [string]$Space.id } else { '' }
+    if ($spaceId) {
+        $byId = $candidates | Where-Object { [string]$_.id -eq $spaceId } | Select-Object -First 1
+        if ($byId) { return @{ OpenSpace = $byId; MatchedBy = 'id' } }
+    }
+
+    $panes = @(foreach ($tab in @($Space.tabs)) { Get-HcBackupPanes -Node $tab.root })
+    foreach ($candidate in $candidates) {
+        $openTerminals = @(foreach ($tab in @($candidate.tabs)) { Get-HcLayoutTerminals -Node $tab.root })
+        foreach ($pane in $panes) {
+            $terminal = if ($pane -is [System.Collections.IDictionary]) { [string]$pane['terminal'] } elseif ($pane.PSObject.Properties['terminal']) { [string]$pane.terminal } else { '' }
+            if ($terminal -and $openTerminals -contains $terminal) {
+                # A terminal address alone could have been given to a new terminal; one
+                # that also started where the pane did is the same terminal.
+                $record = $Live[$terminal]
+                if ($record -and $record.cwd -and (Test-HcSameFolder (Get-HcPaneStartFolder -Pane $pane) ([string]$record.cwd))) {
+                    return @{ OpenSpace = $candidate; MatchedBy = 'terminals' }
+                }
+            }
+            $session = [string]$pane.session
+            if ($session -and $Present.ContainsKey($session) -and $openTerminals -contains $Present[$session]) {
+                return @{ OpenSpace = $candidate; MatchedBy = 'terminals' }
+            }
+        }
+    }
+
+    $byName = $candidates | Where-Object { [string]$_.name -ceq [string]$Space.name -and (Test-HcSameFolder ([string]$_.folder) ([string]$Space.folder)) } | Select-Object -First 1
+    if ($byName) { return @{ OpenSpace = $byName; MatchedBy = 'name' } }
+    return $null
+}
+
+<#
+.SYNOPSIS
     Works out what an import would do: which Spaces to create, which open ones to fill in, and which to skip.
 
 .DESCRIPTION
     A session is present when a live terminal carries it (Get-HcPresentSessions), and
     missing otherwise. For each backed-up Space:
-      create - no open Space has the same name, folder and machine, or -All is set:
-               every tab and pane is rebuilt.
+      create - no open Space matches, or -All is set: every tab and pane is rebuilt.
+               An open Space matches when it has the same name, folder and machine.
+               With -MatchRenamed, it matches by id or terminals first
+               (Find-HcOpenSpace), so a renamed or moved Space is filled, and each
+               open Space is matched only once. Without it, a create whose Space
+               Find-HcOpenSpace would have found carries it as Hint, for the preview.
       fill   - an open Space matches and something is missing. A backed-up tab is
                matched to an open tab by its terminals first, then by name, then by
                a running session, and an unnamed one last by position
@@ -1242,9 +1324,14 @@ function Get-HcOpenTabMatches {
     Join-HcLayouts. Without it, every machine is taken as reachable.
 .PARAMETER RemoteSessions
     Machine name to its answer from Get-HcRemoteSessionInfo; see Get-HcPaneAction.
+.PARAMETER MatchRenamed
+    Match open Spaces by id and terminals as well as by name, folder and machine,
+    and tabs by id first. Without it, matching is by name, folder and machine only.
 
 .OUTPUTS
-    One hashtable per Space: Action, Reason (for unavailable), Space, OpenSpace, Present, Missing, Tabs (tabs to
+    One hashtable per Space: Action, Reason (for unavailable), Space, OpenSpace, MatchedBy
+    (id, terminals or name, for an open Space), Hint (an open Space that looks like
+    this one renamed, for a create without -MatchRenamed), Present, Missing, Tabs (tabs to
     create, each with Tab and Panes), Fills (each with OpenTab, and Restore, Matched
     and Renames from Get-HcTabRestorePlan) and, for an open Space, Order (every backed-up
     tab in order, each with OpenTab or Create, the Tabs entry that creates it).
@@ -1257,16 +1344,18 @@ function Get-HcClaudeImportPlan {
         [Parameter(Mandatory)][string]$ProjectsRoot,
         [switch]$All,
         [hashtable]$Machines,
-        [hashtable]$RemoteSessions
+        [hashtable]$RemoteSessions,
+        [switch]$MatchRenamed
     )
 
     $present = Get-HcPresentSessions -Live $Live
+    $claimed = @{}
     foreach ($space in @($Backup.spaces)) {
         $machine = if ($space.machine) { [string]$space.machine } else { $null }
         $paneAction = { param($Pane) Get-HcPaneAction -Pane $Pane -Machine $machine -Present $present -ProjectsRoot $ProjectsRoot -RemoteSessions $RemoteSessions }
         $sessions = @(foreach ($tab in @($space.tabs)) { Get-HcBackupPanes -Node $tab.root | Where-Object { $_.session } | ForEach-Object { [string]$_.session } })
         $entry = @{
-            Action = 'create'; Reason = $null; Space = $space; OpenSpace = $null
+            Action = 'create'; Reason = $null; Space = $space; OpenSpace = $null; MatchedBy = $null; Hint = $null
             Present = @($sessions | Where-Object { $present.ContainsKey($_) }).Count
             Missing = @($sessions | Where-Object { -not $present.ContainsKey($_) }).Count
             Tabs = [System.Collections.Generic.List[object]]::new()
@@ -1287,11 +1376,25 @@ function Get-HcClaudeImportPlan {
             }
         }
 
-        if (-not $All) {
+        if (-not $All -and $MatchRenamed) {
+            $found = Find-HcOpenSpace -Space $space -Open $Open -Live $Live -Present $present -Claimed $claimed
+            if ($found) {
+                $entry.OpenSpace = $found.OpenSpace
+                $entry.MatchedBy = $found.MatchedBy
+                $claimed[[string]$found.OpenSpace.id] = $true
+            }
+        } elseif (-not $All) {
             $entry.OpenSpace = @($Open.spaces) | Where-Object {
                 [string]$_.name -ceq [string]$space.name -and (Test-HcSameFolder ([string]$_.folder) ([string]$space.folder)) -and
                 (Get-HcSpaceMachine -Space $_) -eq $machine
             } | Select-Object -First 1
+            if ($entry.OpenSpace) {
+                $entry.MatchedBy = 'name'
+            } else {
+                # Only a hint for the preview: without -MatchRenamed the Space is still created.
+                $found = Find-HcOpenSpace -Space $space -Open $Open -Live $Live -Present $present
+                if ($found -and $found.MatchedBy -ne 'name') { $entry.Hint = $found.OpenSpace }
+            }
         }
         if (-not $entry.OpenSpace) {
             foreach ($tab in @($space.tabs)) {

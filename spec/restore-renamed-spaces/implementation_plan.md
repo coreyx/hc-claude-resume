@@ -44,7 +44,7 @@ With a new switch, `-MatchRenamed`, an import recognizes a Space that was rename
 
 #### [MODIFY] `hc-claude-backup.ps1`
 - [x] **TASK-2:** `ConvertTo-HcClaudeBackup` writes `id` on each Space and tab, copied from the layout document (machine-prefixed for remote Spaces, as `ConvertTo-HcMachineLayout` already makes them). A Space or tab without an id in the layout gets no `id` key. `$script:BackupVersion` stays 1. Carried-over Spaces (`Get-HcCarriedSpaces`) are copied as they are, with or without ids.
-- [ ] **TASK-3:** Add `Find-HcOpenSpace -Space <backup space> -Open <layout> -Live <records> -Present <sessions> -Claimed <hashtable>`, which returns `@{ OpenSpace; MatchedBy }` or `$null`. It looks only at open Spaces on the same machine (`Get-HcSpaceMachine`) that aren't in `-Claimed`, and tries in order:
+- [x] **TASK-3:** Add `Find-HcOpenSpace -Space <backup space> -Open <layout> -Live <records> -Present <sessions> -Claimed <hashtable>`, which returns `@{ OpenSpace; MatchedBy }` or `$null`. It looks only at open Spaces on the same machine (`Get-HcSpaceMachine`) that aren't in `-Claimed`, and tries in order:
   1. `id`: the backup Space has an `id`, and an open Space has the same one.
   2. `terminals`: an open Space holds a terminal that one of the backed-up Space's panes recorded, and that terminal's live record has a `cwd` matching the pane's start folder (`Get-HcPaneStartFolder` and `Test-HcSameFolder`, the same test as `Get-HcOpenTabMatches`' first rule); or an open Space holds the terminal where one of the backed-up sessions is running (`$Present`).
   3. `name`: same name (case-sensitive), same folder (`Test-HcSameFolder`) and same machine, as today.

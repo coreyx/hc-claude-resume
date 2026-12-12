@@ -497,6 +497,66 @@ try {
     $line = @(Format-HcClaudeImportPlan -Plan $result)[-1]
     Assert-Check 'plan: a Space on a machine that isn''t added is skipped, saying so' ($result[2].Action -eq 'unavailable' -and $line -eq "Space 'remote' in /srv/app on box: skip: box isn't added (hc machine ls)" -and $result[0].Action -eq 'create') "(got $line)"
 
+    # Renamed and moved Spaces. alpha was backed up with id sp1, in folderA, on t1 and t2.
+    Write-Host '# Find-HcOpenSpace and -MatchRenamed'
+    $openSpace = {
+        param([string]$Id, [string]$Name, [string]$Folder, [string[]]$Terminals, [string]$Machine)
+        $space = @{ id = $Id; name = $Name; folder = $Folder; tabs = @(@{ id = "$Id-tab"; name = 'work'; root = @{ id = "$Id-tab"; type = 'row'; children = @(
+            foreach ($t in $Terminals) { @{ id = "p-$t"; type = 'block'; content = @{ terminal = $t } } }
+        ) } }) }
+        if ($Machine) { $space.machine = $Machine }
+        $space
+    }
+    $startedIn = { param([string]$Folder, [string]$Session) ConvertFrom-TestJson (@{ state = 'live'; cwd = $Folder; labels = @{ 'claude.session' = $Session } } | ConvertTo-Json) }
+    $planWith = {
+        param($Backup, $Open, [hashtable]$Live = @{}, [switch]$MatchRenamed, [switch]$All)
+        @(Get-HcClaudeImportPlan -Backup $Backup -Open $Open -Live $Live -ProjectsRoot $projectsRoot -MatchRenamed:$MatchRenamed -All:$All)
+    }
+    $renamedOpen = & $openLayout @((& $openSpace 'sp1' 'alpha-v2' $folderA @('t1', 't2')))
+
+    $result = & $planWith $fromFile $renamedOpen
+    Assert-Check 'default: a renamed Space is still created, with the open one as a hint' (
+        $result[0].Action -eq 'create' -and $null -eq $result[0].MatchedBy -and $result[0].Hint.name -eq 'alpha-v2') "(got $($result[0].Action), hint $($result[0].Hint.name))"
+    $result = & $planWith $fromFile (& $openLayout @())
+    Assert-Check 'default: a Space with nothing like it open gets no hint' ($result[0].Action -eq 'create' -and $null -eq $result[0].Hint)
+    $result = & $planWith $fromFile $renamedOpen -MatchRenamed
+    Assert-Check 'match: a renamed Space is matched by id and filled' (
+        $result[0].Action -eq 'fill' -and $result[0].MatchedBy -eq 'id' -and $result[0].OpenSpace.name -eq 'alpha-v2' -and $result[0].Tabs.Count -eq 1 -and $result[0].Tabs[0].Tab.name -eq 'notes') "(got $($result[0].Action) by $($result[0].MatchedBy))"
+    $result = & $planWith $fromFile (& $openLayout @((& $openSpace 'sp1' 'alpha' $folderB @('t1', 't2')))) -MatchRenamed
+    Assert-Check 'match: a Space moved to another folder is matched by id' ($result[0].Action -eq 'fill' -and $result[0].MatchedBy -eq 'id' -and $result[0].OpenSpace.folder -eq $folderB)
+
+    # A backup from before ids were recorded.
+    $noIds = ($fromFile | ConvertTo-Json -Depth 50) | ConvertFrom-Json
+    foreach ($space in $noIds.spaces) { $space.PSObject.Properties.Remove('id'); foreach ($tab in $space.tabs) { $tab.PSObject.Properties.Remove('id') } }
+    $otherOpen = & $openLayout @((& $openSpace 'sp-x' 'other' $folderB @('t1')))
+    $result = & $planWith $noIds $otherOpen @{ 't1' = (& $startedIn $folderA '') } -MatchRenamed
+    Assert-Check 'match: without ids, a Space is matched by a terminal that started in its pane''s folder' ($result[0].MatchedBy -eq 'terminals' -and $result[0].OpenSpace.id -eq 'sp-x') "(got $($result[0].Action) by $($result[0].MatchedBy))"
+    $result = & $planWith $noIds (& $openLayout @((& $openSpace 'sp-x' 'other' $folderB @('t7')))) @{ 't7' = (& $startedIn $folderB $idA) } -MatchRenamed
+    Assert-Check 'match: without ids, a Space is matched by a running session' ($result[0].MatchedBy -eq 'terminals' -and $result[0].OpenSpace.id -eq 'sp-x')
+    $result = & $planWith $noIds $otherOpen @{ 't1' = (& $startedIn $folderB '') } -MatchRenamed
+    Assert-Check 'match: a terminal that started somewhere else, with no session, doesn''t match' ($result[0].Action -eq 'create' -and $null -eq $result[0].MatchedBy)
+    $result = & $planWith $noIds $otherOpen @{ 't1' = (& $startedIn $folderB '') }
+    Assert-Check 'default: no hint when nothing would match' ($result[0].Action -eq 'create' -and $null -eq $result[0].Hint)
+
+    # alpha renamed to alpha-v2, then a new, empty Space named alpha in the same folder.
+    $bothOpen = & $openLayout @((& $openSpace 'sp1' 'alpha-v2' $folderA @('t1', 't2')), (& $openSpace 'sp-new' 'alpha' $folderA @('t20')))
+    $result = & $planWith $fromFile $bothOpen -MatchRenamed
+    Assert-Check 'match: the renamed Space wins by id over a new Space with the old name' ($result[0].OpenSpace.id -eq 'sp1' -and $result[0].MatchedBy -eq 'id')
+    $result = & $planWith $fromFile $bothOpen
+    Assert-Check 'default: the new Space with the old name is matched by name, as before' ($result[0].OpenSpace.id -eq 'sp-new' -and $result[0].MatchedBy -eq 'name')
+
+    $twice = ($fromFile | ConvertTo-Json -Depth 50) | ConvertFrom-Json
+    $copy = ($twice.spaces[0] | ConvertTo-Json -Depth 50) | ConvertFrom-Json
+    $copy.name = 'alpha-copy'
+    $twice.spaces = @($twice.spaces[0], $copy)
+    $result = & $planWith $twice $renamedOpen -MatchRenamed
+    Assert-Check 'match: an open Space is matched to one backed-up Space only' ($result[0].MatchedBy -eq 'id' -and $result[1].Action -eq 'create' -and $null -eq $result[1].OpenSpace)
+    $result = & $planWith $fromFile (& $openLayout @((& $openSpace 'sp1' 'alpha-v2' $folderA @('box/t1') 'box'))) -MatchRenamed
+    Assert-Check 'match: the same id on another machine doesn''t match' ($result[0].Action -eq 'create')
+    $result = & $planWith $fromFile $renamedOpen @{ 't1' = (& $liveRecord $idA) } -MatchRenamed -All
+    Assert-Check 'match: -All still creates every Space, and a running session comes back as a shell' (
+        $result[0].Action -eq 'create' -and $null -eq $result[0].MatchedBy -and $result[0].Tabs[0].Panes[0].Kind -eq 'shell')
+
     Write-Host '# Get-HcRemoteSessionInfo'
     # A stand-in for `hc exec --on`: records the argv and answers as the Linux --check does.
     $idBlank = '00000000-0000-4000-8000-0000000000b1'

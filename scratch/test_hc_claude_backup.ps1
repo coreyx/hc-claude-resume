@@ -1090,6 +1090,61 @@ try {
     }
     Assert-Check 'rename: the test Space is closed again' (@((Get-HcLayoutDocument).spaces | Where-Object { $_.name -in $renameFrom, $renameTo }).Count -eq 0)
 
+    # --- 6d. Live import into a renamed Space ---------------------------------------
+    Write-Host '# Import-HcClaudeBackup into a renamed Space'
+    # A two-pane Space, backed up with its ids, then renamed and missing a pane.
+    $matchFrom = 'hcb-test-' + [guid]::NewGuid().ToString().Substring(0, 8)
+    $matchTo = "$matchFrom-renamed"
+    $matchFile = Join-Path $work 'rename-backup.json'
+    @{ format = 'hc-claude-backup'; version = 1; created = '2026-01-02T03:04:05'; spaces = @(
+        @{ name = $matchFrom; folder = $liveFolder; machine = $null; tabs = @(
+            @{ name = ''; root = @{ type = 'row'; children = @(
+                @{ type = 'pane'; folder = $liveFolder; session = $null; sessionFolder = $null }
+                @{ type = 'pane'; name = 'second'; folder = $liveFolder; session = $null; sessionFolder = $null }
+            ) } }
+        ) }
+    ) } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $matchFile
+    $matchSpaceDoc = { @((Get-HcLayoutDocument).spaces | Where-Object { $_.name -in $matchFrom, $matchTo }) }
+    $matchTerminals = @()
+    try {
+        $null = Import-HcClaudeBackup -Path $matchFile -ClaudeCommand "& '$fake'" -ProjectsRoot $projectsRoot
+        $doc = & $matchSpaceDoc
+        $layoutNow = [pscustomobject]@{ spaces = @($doc) }
+        $snapshot = ConvertTo-HcClaudeBackup -Layout $layoutNow -Terminals (Get-HcTerminalRecords -Layout $layoutNow) -ProjectsRoot $projectsRoot
+        $snapshot | ConvertTo-Json -Depth 50 | Set-Content -LiteralPath $matchFile
+        $matchTerminals = @($doc[0].tabs | ForEach-Object { Get-HcLayoutTerminals -Node $_.root })
+        Assert-Check 'renamed live: the backup records the Space''s id' ($doc.Count -eq 1 -and [string]$snapshot.spaces[0].id -eq [string]$doc[0].id -and $matchTerminals.Count -eq 2)
+
+        $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'space.rename', '--id', [string]$doc[0].id, '--name', $matchTo)
+        $second = @(Get-HcOpenTabBlocks -Node $doc[0].tabs[0].root)[1]
+        $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'pane.close', '--pane', [string]$second.id)
+        Start-Sleep -Seconds 1
+
+        $preview = Import-HcClaudeBackup -Path $matchFile -ClaudeCommand "& '$fake'" -ProjectsRoot $projectsRoot -WhatIf
+        Assert-Check 'renamed live: without -MatchRenamed, the preview creates it and hints at the switch' (
+            @($preview.Plan)[0].Action -eq 'create' -and $preview.Lines[0] -like "*: create (open as '$matchTo'? add -MatchRenamed to fill it instead)") "(lines $($preview.Lines -join ' | '))"
+        $preview = Import-HcClaudeBackup -Path $matchFile -ClaudeCommand "& '$fake'" -ProjectsRoot $projectsRoot -WhatIf -MatchRenamed
+        $toAdd = @(@($preview.Plan)[0].Fills | ForEach-Object { $_.Restore })
+        Assert-Check 'renamed live: with -MatchRenamed, the preview fills it, with one pane to add' (
+            @($preview.Plan)[0].Action -eq 'fill' -and $preview.Lines[0] -like "*: open as '$matchTo', *" -and $toAdd.Count -eq 1) "(lines $($preview.Lines -join ' | '))"
+
+        $imported = Import-HcClaudeBackup -Path $matchFile -ClaudeCommand "& '$fake'" -ProjectsRoot $projectsRoot -MatchRenamed
+        Start-Sleep -Seconds 1
+        $doc = & $matchSpaceDoc
+        $tabTerminals = if ($doc.Count -eq 1) { @(Get-HcLayoutTerminals -Node $doc[0].tabs[0].root) } else { @() }
+        Assert-Check 'renamed live: the import adds the pane back, and the Space keeps its new name' (
+            $doc.Count -eq 1 -and $doc[0].name -eq $matchTo -and $tabTerminals.Count -eq 2 -and $tabTerminals[0] -eq $matchTerminals[0] -and $tabTerminals[1] -notin $matchTerminals) "(spaces $(@($doc | ForEach-Object { $_.name }) -join ','); lines $($imported.Lines -join ' | '))"
+        $again = Import-HcClaudeBackup -Path $matchFile -ClaudeCommand "& '$fake'" -ProjectsRoot $projectsRoot -WhatIf -MatchRenamed
+        Assert-Check 'renamed live: a second preview with -MatchRenamed finds nothing to do' (@($again.Plan)[0].Action -eq 'skip') "(lines $($again.Lines -join ' | '))"
+    } finally {
+        $matchSpaces = @((Invoke-HcHerdrAppCommand -Arguments @('ls')).spaces | Where-Object { $_.name -in $matchFrom, $matchTo })
+        $matchTerminals = @($matchTerminals) + @($matchSpaces | ForEach-Object { $_.tabs } | ForEach-Object { $_.terminals } | ForEach-Object { [string]$_.terminal })
+        foreach ($space in $matchSpaces) { $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'space.close', '--id', [string]$space.id, '--confirmed', 'true') }
+    }
+    Start-Sleep -Seconds 1
+    $stillLive = @($matchTerminals | Select-Object -Unique | Where-Object { (hc get $_ --json 2>$null | Out-String) -match '"state":\s*"live"' })
+    Assert-Check 'renamed live: the test Space is closed again, and its terminals are gone' ((& $matchSpaceDoc).Count -eq 0 -and $stillLive.Count -eq 0) "(still live $($stillLive -join ','))"
+
     # --- 7. Hook starts snapshots --------------------------------------------------
     Write-Host '# hc-claude-session.ps1 starts snapshots'
     # A copy of the hook beside a stand-in backup script that records how it was started.

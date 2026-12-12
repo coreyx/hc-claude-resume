@@ -69,7 +69,7 @@ With a new switch, `-MatchRenamed`, an import recognizes a Space that was rename
   - Add Space and tab ids to "What a backup holds".
 
 #### [MODIFY] `CHANGELOG.md`
-- [ ] **TASK-8:** Under `[Unreleased]`:
+- [x] **TASK-8:** Under `[Unreleased]`:
   - **Added:** backups record each Space's and tab's id.
   - **Added:** `-Import -MatchRenamed` fills a Space that was renamed or moved to another folder since the backup, instead of creating a second copy under the old name. Without it, the preview hints when an open Space looks like a renamed one.
 

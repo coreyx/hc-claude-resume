@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- Backups record each Space's and tab's id. Herdr keeps them when a Space or tab is renamed.
+- `-Import -MatchRenamed` fills a Space that was renamed or moved to another folder since the backup, instead of creating a second copy under its old name. It finds the Space by its id, or, in backups made before ids were recorded, by its terminals and running sessions, and matches renamed tabs by id. The Space keeps its new name and folder, and the preview shows it as `open as '<name>'` or `open in <folder>`. Without the switch, matching is unchanged, and the preview points out an open Space that looks like a renamed one.
+
 ## [0.1.0] - 2026-12-11
 
 ### Added

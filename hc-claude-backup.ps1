@@ -1136,6 +1136,8 @@ function Get-HcPaneStartFolder {
       2. Name - the tab's non-empty name equals the open tab's name.
       3. Running session - the open tab holds a terminal carrying one of the tab's
          sessions.
+    With -ById, a rule comes before these: the open tab has the backed-up tab's id,
+    which Herdr keeps through a rename. Tabs backed up without ids skip it.
     Pass 2 then gives each unnamed tab still unmatched the open tab at its position,
     if that one has no name and wasn't taken. Position comes last so it can't take a
     tab that a later backed-up tab matches by terminal.
@@ -1148,6 +1150,8 @@ function Get-HcPaneStartFolder {
     Address to `hc get` record for the live terminals.
 .PARAMETER Present
     Session to the address of the live terminal carrying it, from Get-HcPresentSessions.
+.PARAMETER ById
+    Match by tab id first. Set by an import with -MatchRenamed.
 
 .OUTPUTS
     A hashtable from backed-up tab index to open tab index. A tab with no entry has no
@@ -1158,13 +1162,19 @@ function Get-HcOpenTabMatches {
         [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$BackupTabs,
         [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$OpenTabs,
         [Parameter(Mandatory)][hashtable]$Live,
-        [Parameter(Mandatory)][hashtable]$Present
+        [Parameter(Mandatory)][hashtable]$Present,
+        [switch]$ById
     )
 
     $openTerminals = @(foreach ($openTab in $OpenTabs) {
         , @(Get-HcOpenTabBlocks -Node $openTab.root | Where-Object { $_.content -and $_.content.terminal } | ForEach-Object { [string]$_.content.terminal })
     })
-    $rules = @(
+    $idRule = {
+        param($Tab, [int]$Open)
+        $tabId = if ($Tab -is [System.Collections.IDictionary]) { [string]$Tab['id'] } elseif ($Tab.PSObject.Properties['id']) { [string]$Tab.id } else { '' }
+        return [bool]$tabId -and [string]$OpenTabs[$Open].id -eq $tabId
+    }
+    $rules = @(if ($ById) { $idRule }) + @(
         {
             param($Tab, [int]$Open)
             foreach ($pane in @(Get-HcBackupPanes -Node $Tab.root)) {
@@ -1406,7 +1416,7 @@ function Get-HcClaudeImportPlan {
 
         $openTabs = @($entry.OpenSpace.tabs)
         $backupTabs = @($space.tabs)
-        $targets = Get-HcOpenTabMatches -BackupTabs $backupTabs -OpenTabs $openTabs -Live $Live -Present $present
+        $targets = Get-HcOpenTabMatches -BackupTabs $backupTabs -OpenTabs $openTabs -Live $Live -Present $present -ById:$MatchRenamed
         # Every backed-up tab in order, open or about to be created, so created tabs can
         # be moved back to their place among them (Move-HcRestoredTabs).
         $entry.Order = [System.Collections.Generic.List[hashtable]]::new()

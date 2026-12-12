@@ -743,6 +743,29 @@ try {
     $tabMatches = Get-HcOpenTabMatches -BackupTabs @($oldTabs.spaces[0].tabs) -OpenTabs @((& $openDelta @(@{ T = @('w1') }, @{ T = @('w2'); Name = 'named' }, @{ T = @('w3') })).spaces[0].tabs) -Live @{ 'w3' = (& $liveAt $folderA $idA) } -Present @{ $idA = 'w3' }
     Assert-Check 'tabs: a backup without terminals matches by position, name and session' ($tabMatches.Count -eq 3 -and $tabMatches[0] -eq 0 -and $tabMatches[1] -eq 1 -and $tabMatches[2] -eq 2)
 
+    # Two named tabs, both renamed since, and now in the other order: only their ids tell.
+    $tabWithId = { param($Tab, [string]$Id) $Tab['id'] = $Id; $Tab }
+    $withIds = @(
+        (& $tabWithId (& $unnamedTab @((& $shellPane $folderA)) 'first') 'tb-d1'),
+        (& $tabWithId (& $unnamedTab @((& $shellPane $folderA)) 'second') 'tb-d0')
+    )
+    $swapped = @((& $openDelta @(@{ T = @('x1'); Name = 'renamed-a' }, @{ T = @('x2'); Name = 'renamed-b' })).spaces[0].tabs)
+    $tabMatches = Get-HcOpenTabMatches -BackupTabs $withIds -OpenTabs $swapped -Live @{} -Present @{} -ById
+    Assert-Check 'tabs: with -ById, renamed tabs are matched by id' ($tabMatches.Count -eq 2 -and $tabMatches[0] -eq 1 -and $tabMatches[1] -eq 0)
+    $tabMatches = Get-HcOpenTabMatches -BackupTabs $withIds -OpenTabs $swapped -Live @{} -Present @{}
+    Assert-Check 'tabs: without -ById, ids are ignored and renamed tabs go unmatched, as before' ($tabMatches.Count -eq 0)
+
+    $idSpace = ConvertFrom-TestJson (@{ format = 'hc-claude-backup'; version = 1; spaces = @(@{ id = 'sp-d'; name = 'delta'; folder = $folderA; machine = $null; tabs = @(
+        (& $tabWithId (& $unnamedTab @((& $shellPane $folderA '' 'y1'), (& $shellPane $folderA 'logs' 'y2')) 'build') 'tb-d0')
+    ) }) } | ConvertTo-Json -Depth 30)
+    $renamedTabOpen = & $openDelta @(@{ T = @('y1'); Name = 'renamed' })
+    $result = @(Get-HcClaudeImportPlan -Backup $idSpace -Open $renamedTabOpen -Live @{} -ProjectsRoot $projectsRoot -MatchRenamed)[0]
+    $restored = @($result.Fills | ForEach-Object { $_.Restore })
+    Assert-Check 'tabs: with -MatchRenamed, a renamed tab is filled with only its missing pane' (
+        $result.Tabs.Count -eq 0 -and $result.Fills.Count -eq 1 -and $result.Fills[0].OpenTab.name -eq 'renamed' -and $restored.Count -eq 1 -and $restored[0].Backup.terminal -eq 'y2') "(tabs $($result.Tabs.Count); restored $($restored.Count))"
+    $result = @(Get-HcClaudeImportPlan -Backup $idSpace -Open $renamedTabOpen -Live @{} -ProjectsRoot $projectsRoot)[0]
+    Assert-Check 'tabs: without -MatchRenamed, the renamed tab is created again, as before' ($result.Tabs.Count -eq 1)
+
     Write-Host '# Read-HcClaudeBackup'
     $badFile = Join-Path $work 'bad.json'
     foreach ($bad in @(@{ Name = 'another format'; Json = '{ "format": "other", "version": 1 }' }, @{ Name = 'a newer version'; Json = '{ "format": "hc-claude-backup", "version": 2 }' }, @{ Name = 'not JSON'; Json = '{ nope' })) {

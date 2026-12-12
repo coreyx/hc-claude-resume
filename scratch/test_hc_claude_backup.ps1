@@ -557,6 +557,21 @@ try {
     Assert-Check 'match: -All still creates every Space, and a running session comes back as a shell' (
         $result[0].Action -eq 'create' -and $null -eq $result[0].MatchedBy -and $result[0].Tabs[0].Panes[0].Kind -eq 'shell')
 
+    # What the preview says about it.
+    $firstLine = { param([object[]]$Result) @(Format-HcClaudeImportPlan -Plan @($Result[0]))[0] }
+    $line = & $firstLine (& $planWith $fromFile $renamedOpen)
+    Assert-Check 'preview: without the switch, a create points at the renamed Space and the switch' ($line -eq "Space 'alpha' in ${folderA}: create (open as 'alpha-v2'? add -MatchRenamed to fill it instead)") "(got $line)"
+    $line = & $firstLine (& $planWith $fromFile (& $openLayout @((& $openSpace 'sp1' 'alpha' $folderB @('t1')))))
+    Assert-Check 'preview: the hint for a moved Space names its folder' ($line -eq "Space 'alpha' in ${folderA}: create (open in ${folderB}? add -MatchRenamed to fill it instead)") "(got $line)"
+    $line = & $firstLine (& $planWith $fromFile $renamedOpen -MatchRenamed)
+    Assert-Check 'preview: a renamed match says open as its new name' ($line -like "Space 'alpha' in ${folderA}: open as 'alpha-v2', 0 of * sessions running; add 1 tab(s)*") "(got $line)"
+    $line = & $firstLine (& $planWith $fromFile (& $openLayout @((& $openSpace 'sp1' 'alpha' $folderB @('t1', 't2')))) -MatchRenamed)
+    Assert-Check 'preview: a moved match says open in its new folder' ($line -like "Space 'alpha' in ${folderA}: open in ${folderB}, *") "(got $line)"
+    $line = & $firstLine (& $planWith $fromFile (& $openLayout @((& $openSpace 'sp1' 'alpha-v2' $folderB @('t1', 't2')))) -MatchRenamed)
+    Assert-Check 'preview: a renamed and moved match says both' ($line -like "Space 'alpha' in ${folderA}: open as 'alpha-v2' in ${folderB}, *") "(got $line)"
+    $line = & $firstLine (& $planWith $fromFile (& $openLayout @((& $openSpace 'sp1' 'alpha' ($folderA.ToUpper() + '\') @('t1', 't2')))) -MatchRenamed)
+    Assert-Check 'preview: a match by name says just open, as before' ($line -like "Space 'alpha' in ${folderA}: open, *") "(got $line)"
+
     Write-Host '# Get-HcRemoteSessionInfo'
     # A stand-in for `hc exec --on`: records the argv and answers as the Linux --check does.
     $idBlank = '00000000-0000-4000-8000-0000000000b1'

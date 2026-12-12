@@ -1482,16 +1482,28 @@ function Format-HcPanePlacement {
 function Format-HcClaudeImportPlan {
     param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Plan)
     $label = { param($Name) if ($Name) { "'$Name'" } else { '(unnamed)' } }
+    # "open", or "open as '<name>' in <folder>" for whichever of the two the open Space
+    # no longer shares with the backed-up one, so a renamed or moved match is visible.
+    $openAs = {
+        param($Space, $OpenSpace)
+        $text = 'open'
+        if (-not $OpenSpace) { return $text }
+        if ([string]$OpenSpace.name -cne [string]$Space.name) { $text += " as $(& $label $OpenSpace.name)" }
+        if (-not (Test-HcSameFolder ([string]$OpenSpace.folder) ([string]$Space.folder))) { $text += " in $($OpenSpace.folder)" }
+        return $text
+    }
     foreach ($entry in $Plan) {
         $space = $entry.Space
         $where = if ($space.machine) { "$($space.folder) on $($space.machine)" } else { $space.folder }
         $total = $entry.Present + $entry.Missing
+        $open = & $openAs $space $entry.OpenSpace
         switch ($entry.Action) {
             'create' {
                 $state = if ($entry.Present -gt 0) { ", $($entry.Present) of $total sessions running elsewhere" } else { '' }
-                "Space $(& $label $space.name) in ${where}: create$state"
+                $hint = if ($entry.Hint) { " ($(& $openAs $space $entry.Hint)? add -MatchRenamed to fill it instead)" } else { '' }
+                "Space $(& $label $space.name) in ${where}: create$state$hint"
             }
-            'skip' { "Space $(& $label $space.name) in ${where}: open, $($entry.Present) of $total sessions running; nothing to do" }
+            'skip' { "Space $(& $label $space.name) in ${where}: $open, $($entry.Present) of $total sessions running; nothing to do" }
             'unavailable' { "Space $(& $label $space.name) in ${where}: skip: $($entry.Reason)" }
             'fill' {
                 $fillPanes = @($entry.Fills | ForEach-Object { $_.Restore } | ForEach-Object { $_.Action })
@@ -1500,7 +1512,7 @@ function Format-HcClaudeImportPlan {
                 $newText = if ($news -gt 0) { ", start $news new session(s)" } else { '' }
                 $renames = @($entry.Fills | ForEach-Object { $_.Renames }).Count
                 $renameText = if ($renames -gt 0) { ", name $renames pane(s)" } else { '' }
-                "Space $(& $label $space.name) in ${where}: open, $($entry.Present) of $total sessions running; add $($entry.Tabs.Count) tab(s), resume $resumes session(s)$newText$renameText in open tabs"
+                "Space $(& $label $space.name) in ${where}: $open, $($entry.Present) of $total sessions running; add $($entry.Tabs.Count) tab(s), resume $resumes session(s)$newText$renameText in open tabs"
             }
         }
         foreach ($tab in $entry.Tabs) {

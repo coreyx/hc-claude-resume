@@ -118,7 +118,7 @@ The automatic resume depends on herdr-core bringing your terminals back with the
 
 ### What a backup holds
 
-A backup is a JSON file with every Space in the Herdr window, on this computer and on each machine added to `hc` (see [Remote machines](#remote-machines)): its name, folder and machine, its tabs in order with their names, and each tab's panes as they're split. For each pane it keeps:
+A backup is a JSON file with every Space in the Herdr window, on this computer and on each machine added to `hc` (see [Remote machines](#remote-machines)): its name, folder, machine and id, its tabs in order with their names and ids, and each tab's panes as they're split. Herdr keeps a Space's and a tab's id when you rename it, which is how `-MatchRenamed` finds them again (see [Restoring](#restoring)). For each pane it keeps:
 
 - the folder its shell is in, which follows `cd` and `Set-Location`, and, when that's not where its terminal started, the starting folder too;
 - its terminal's address, such as `t1x`, which tells apart panes that started in the same folder;
@@ -181,12 +181,21 @@ A restore brings back everything the backup holds, including sessions you ended 
 
 `-All` creates every Space in the backup, even ones that are open, for example to get a second copy of a layout. Sessions that are running are still never resumed twice; their panes come back as plain shells.
 
+`-MatchRenamed` also finds Spaces you've renamed or moved to another folder since the backup, and fills them instead of creating them again:
+
+```powershell
+pwsh -NoProfile -File ~/.claude/hooks/hc-claude-resume/hc-claude-backup.ps1 -Import ~/.hc-claude-resume/backups/<file>.json -MatchRenamed -WhatIf
+```
+
+With it, an open Space on the same machine is matched first by its id, then, for backups made before ids were recorded, by a terminal it still holds that started where the backed-up pane did, or by a backed-up session running in it, and only then by name and folder. Each open Space is matched once. Tabs are matched by id first too, so a renamed tab is filled rather than created again. The Space and its tabs keep their new names and folder; the preview says so, as in `open as 'api-v2'`, `open in <folder>`, or both.
+
 Things to know:
 
 - **The Herdr window must be open.** The import creates Spaces, tabs and panes through `herdr-app`. If it isn't running, the import stops and says so.
 - **A session whose transcript is gone** comes back as a new Claude session in its folder, since Claude was running there but has nothing to resume.
 - **Remote Spaces** are created on their machine, and an open one is filled like a local one. See [Remote machines](#remote-machines).
-- **A Space renamed or moved to another folder since the backup** counts as missing, because Spaces are matched by name, folder and machine. The import creates it again under its old name, beside the renamed one, and panes whose sessions are still running come back as shells. Preview with `-WhatIf` first: a `create` for a Space you know is open means this happened. Then use a backup taken after the change, or rename the Space back before importing.
+- **A Space renamed or moved to another folder since the backup** counts as missing without `-MatchRenamed`, because Spaces are then matched by name, folder and machine. The import creates it again under its old name, beside the renamed one, and panes whose sessions are still running come back as shells. Preview with `-WhatIf` first: when an open Space looks like the renamed one, its `create` line ends `(open as '<name>'? add -MatchRenamed to fill it instead)`. Add `-MatchRenamed`, use a backup taken after the change, or rename the Space back before importing.
+- **A Space that was closed**, or lost with the layout, is created again even with `-MatchRenamed`, since there's no open Space to match.
 
 ## Remote machines
 

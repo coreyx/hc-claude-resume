@@ -63,7 +63,7 @@ With a new switch, `-MatchRenamed`, an import recognizes a Space that was rename
 ### Docs
 
 #### [MODIFY] `README.md`
-- [ ] **TASK-7:** Update the restore section.
+- [x] **TASK-7:** Update the restore section.
   - Keep the "A Space renamed or moved to another folder since the backup" note (from `263b847`) for the default, and add how to handle it with `-MatchRenamed`: the Space is found by its id (backups from this version on) or by its live terminals and running sessions (older backups), is filled, and keeps its new name and folder. The preview shows `open as '<name>'` or `open in <folder>`, and without the switch it hints at it. A Space that was closed, or lost with the layout, is still created.
   - Add `-MatchRenamed` next to `-All` in the restore section, with an example command.
   - Add Space and tab ids to "What a backup holds".

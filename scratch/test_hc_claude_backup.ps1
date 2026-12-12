@@ -956,6 +956,30 @@ try {
     $stillLive = @($openTerminals | Select-Object -Unique | Where-Object { (hc get $_ --json 2>$null | Out-String) -match '"state":\s*"live"' })
     Assert-Check 'open: the test Space is closed again, and its terminals are gone' ((& $openSpaceDoc).Count -eq 0 -and $stillLive.Count -eq 0) "(still live $($stillLive -join ','))"
 
+    # --- 6c. Space ids across a rename ----------------------------------------------
+    Write-Host '# Space ids across a rename'
+    # Matching a renamed Space by id (-MatchRenamed) relies on Herdr keeping the id.
+    $renameFrom = 'hcb-test-' + [guid]::NewGuid().ToString().Substring(0, 8)
+    $renameTo = "$renameFrom-renamed"
+    $renamedId = $null
+    try {
+        $created = Invoke-HcHerdrAppCommand -Arguments @('do', 'space.new', '--folder', $liveFolder, '--name', $renameFrom, '--focus', 'false')
+        $renamedId = [string]$created.space
+        $before = @((Get-HcLayoutDocument).spaces | Where-Object { [string]$_.id -eq $renamedId })
+        $tabBefore = if ($before.Count -eq 1) { [string]@($before[0].tabs)[0].id } else { '' }
+        $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'space.rename', '--id', $renamedId, '--name', $renameTo)
+        Start-Sleep -Milliseconds 500
+        $after = @((Get-HcLayoutDocument).spaces | Where-Object { [string]$_.name -eq $renameTo })
+        $tabAfter = if ($after.Count -eq 1) { [string]@($after[0].tabs)[0].id } else { '' }
+        Assert-Check 'rename: a renamed Space keeps its id, and its tab keeps its id' (
+            $before.Count -eq 1 -and [string]$before[0].name -eq $renameFrom -and $after.Count -eq 1 -and [string]$after[0].id -eq $renamedId -and
+            $tabBefore -and $tabAfter -eq $tabBefore) "(id $renamedId; after $(@($after | ForEach-Object { [string]$_.id }) -join ','); tab $tabBefore -> $tabAfter)"
+    } finally {
+        $renameSpaces = @((Invoke-HcHerdrAppCommand -Arguments @('ls')).spaces | Where-Object { $_.name -in $renameFrom, $renameTo -or ($renamedId -and [string]$_.id -eq $renamedId) })
+        foreach ($space in $renameSpaces) { $null = Invoke-HcHerdrAppCommand -Arguments @('do', 'space.close', '--id', [string]$space.id, '--confirmed', 'true') }
+    }
+    Assert-Check 'rename: the test Space is closed again' (@((Get-HcLayoutDocument).spaces | Where-Object { $_.name -in $renameFrom, $renameTo }).Count -eq 0)
+
     # --- 7. Hook starts snapshots --------------------------------------------------
     Write-Host '# hc-claude-session.ps1 starts snapshots'
     # A copy of the hook beside a stand-in backup script that records how it was started.

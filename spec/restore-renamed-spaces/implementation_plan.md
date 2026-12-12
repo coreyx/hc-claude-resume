@@ -34,7 +34,7 @@ With a new switch, `-MatchRenamed`, an import recognizes a Space that was rename
 ### Tests
 
 #### [MODIFY] `scratch/test_hc_claude_backup.ps1`
-- [ ] **TASK-1:** Add a live check, in the existing live section, that a rename keeps a Space's id.
+- [x] **TASK-1:** Add a live check, in the existing live section, that a rename keeps a Space's id.
   - Create a throwaway `hcb-test-<id>` Space, as the live import checks do, and read its id and tab id from the layout document (`Get-HcLayoutDocument`).
   - Run `herdr-app do space.rename --id <space id> --name hcb-test-<id>-renamed`, read the document again, and check that the Space has the new name with the same id, and its tab the same id.
   - Close the Space afterwards, as the other live checks do.

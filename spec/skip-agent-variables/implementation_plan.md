@@ -45,7 +45,7 @@ Agent orchestrators such as Borg start Claude Code with `claude -p` inside Herdr
 ### Linux hook
 
 #### [MODIFY] `hc-claude-session.sh`
-- [ ] **TASK-3:** The same rule in `main()`, after the `HC_TERMINAL_ID` check and before the payload is read.
+- [x] **TASK-3:** The same rule in `main()`, after the `HC_TERMINAL_ID` check and before the payload is read.
   - Add `skip_variables`, which prints the names from `config.json`'s `skipVariables` beside the script, one per line, using `jq`.
     - When the file or the key is missing, the file can't be read, or `jq` isn't installed, it prints `BORG_AGENT`.
     - Invalid names are left out, with the same pattern as on Windows.

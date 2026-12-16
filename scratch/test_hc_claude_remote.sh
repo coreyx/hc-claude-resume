@@ -212,6 +212,52 @@ run_hook "$(start_payload "$SESSION")"
 check 'hook: hook.log keeps its last 200 lines' "($(wc -l <"$LOG") lines)" eval '[ "$(wc -l <"$LOG")" = 200 ] && log_has labeled && ! grep -q -x "old line 51" "$LOG" && grep -q -x "old line 52" "$LOG"'
 check 'hook: every run wrote nothing to stdout and exited 0' '' eval '[ "$QUIET_BROKEN" = 0 ]'
 
+# --- 1b. Skip variables -----------------------------------------------------------
+echo '# hc-claude-session.sh skip variables'
+# A skipped run calls no hc, writes no log and labels nothing.
+skipped() { [ ! -s "$STATE/calls" ] && [ ! -e "$LOG" ] && no_label claude.session; }
+labeled() { has_label "claude.session=$SESSION"; }
+# Runs a SessionStart with the given config.json text ('' for no file) and VAR=value settings.
+run_skip() {
+    local config="$1"
+    shift
+    rm -f "$LOG" "$HOOKS/config.json"
+    [ -n "$config" ] && printf '%s' "$config" >"$HOOKS/config.json"
+    reset_proc
+    reset_terminal
+    run_hook "$(start_payload "$SESSION")" "$@"
+}
+run_skip '' BORG_AGENT=worker-1
+check 'skip: with no config.json, BORG_AGENT set skips: no hc call, no log, no label' "(calls: $(tr '\n' ' ' <"$STATE/calls"))" skipped
+run_skip ''
+check 'skip: with BORG_AGENT unset, the session is labeled as before' '' labeled
+run_skip '' BORG_AGENT=
+check 'skip: BORG_AGENT set but empty doesn'"'"'t skip' '' labeled
+run_skip '{"mode":"all"}' BORG_AGENT=worker-1
+check 'skip: a config.json without skipVariables uses the default' '' skipped
+run_skip 'not json {' BORG_AGENT=worker-1
+check 'skip: an unreadable config.json uses the default' '' skipped
+run_skip '{"skipVariables":[]}' BORG_AGENT=worker-1
+check 'skip: an empty skipVariables turns the skip off' '' labeled
+run_skip '{"skipVariables":["HCS_TEST_ONE","HCS_TEST_TWO"]}' HCS_TEST_TWO=x
+check 'skip: a custom variable in the list skips' '' skipped
+run_skip '{"skipVariables":["HCS_TEST_ONE"]}' BORG_AGENT=worker-1
+check 'skip: a variable not in a custom list doesn'"'"'t skip, BORG_AGENT included' '' labeled
+run_skip '{"skipVariables":["BAD NAME","X;rm","HCS_TEST_ONE",3]}' HCS_TEST_ONE=x
+check 'skip: invalid names are dropped, and the valid ones still count' '' skipped
+run_skip '{"skipVariables":["PATH;x","1ABC"]}' BORG_AGENT=worker-1
+check 'skip: a list of only invalid names skips nothing' '' labeled
+# Without jq, the payload can't be read either, so all that's left to check is that the
+# skip still holds with the default list and no hc call is made.
+mkdir -p "$WORK/nojq"
+for tool in bash cat dirname env; do ln -sf "$(command -v "$tool")" "$WORK/nojq/$tool"; done
+rm -f "$LOG" "$HOOKS/config.json"
+reset_terminal
+printf '%s' "$(start_payload "$SESSION")" | env -i HC_TERMINAL_ID=t1 BORG_AGENT=worker-1 PATH="$BIN:$WORK/nojq" "$WORK/nojq/bash" "$HOOKS/hc-claude-session.sh" >"$WORK/out"
+check 'skip: without jq, the default list still skips' "(calls: $(tr '\n' ' ' <"$STATE/calls"))" skipped
+rm -f "$HOOKS/config.json"
+check 'skip: every run wrote nothing to stdout and exited 0' '' eval '[ "$QUIET_BROKEN" = 0 ]'
+
 # --- 3. Resume decisions ---------------------------------------------------------
 echo '# hc-claude-resume.sh decisions'
 export CLAUDE_CONFIG_DIR="$WORK/claude"

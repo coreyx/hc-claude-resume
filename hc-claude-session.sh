@@ -12,8 +12,10 @@
 # resume the session in the recovered shell. On SessionEnd it clears those labels when
 # the user quit Claude deliberately.
 #
-# Only a Claude started directly in the terminal's root shell is recorded. The hook
-# never writes to stdout, because Claude Code adds SessionStart stdout to the model's
+# Only a Claude started directly in the terminal's root shell is recorded. A Claude
+# whose environment has any of config.json's skipVariables set (BORG_AGENT by default),
+# as an agent orchestrator's agents do, is left alone before anything else runs. The
+# hook never writes to stdout, because Claude Code adds SessionStart stdout to the model's
 # context, and it always exits 0 so it can never block a session. Each decision is
 # appended to hook.log beside this script, which keeps its last 200 lines.
 #
@@ -32,6 +34,10 @@ LOG_PATH="$HCR_DIR/hook.log"
 LOG_MAX_LINES=200
 PROC_ROOT="${HCR_PROC_ROOT:-/proc}"
 SESSION_ID_PATTERN='^[0-9a-fA-F-]{36}$'
+# Used when config.json doesn't say, so installs from before the setting skip Borg's agents too.
+DEFAULT_SKIP_VARIABLES='BORG_AGENT'
+# The same rule as the Windows hook: only plain variable names count.
+VARIABLE_NAME_PATTERN='^[A-Za-z_][A-Za-z0-9_]*$'
 
 # Appends one timestamped line to hook.log and keeps only its last 200 lines.
 # Logging must never break the hook, so every failure here is ignored.
@@ -49,6 +55,30 @@ log() {
 # Prints one top-level string field of the payload, or nothing when it is missing or null.
 payload_field() {
     printf '%s' "$PAYLOAD" | jq -r --arg key "$1" '.[$key] // "" | tostring'
+}
+
+# Prints the names of the environment variables that mark a Claude this hook leaves
+# alone, one per line: config.json's skipVariables beside this script. A missing file
+# or key, a file that can't be read, or no jq gives the default; an empty list turns
+# the skip off.
+skip_variables() {
+    local config="$HCR_DIR/config.json" names
+    if [ -f "$config" ] && command -v jq >/dev/null &&
+        names=$(jq -r 'if type == "object" and has("skipVariables") then (.skipVariables // [] | .[]? | strings) else error("no key") end' "$config" 2>/dev/null); then
+        printf '%s\n' "$names"
+    else
+        printf '%s\n' "$DEFAULT_SKIP_VARIABLES"
+    fi
+}
+
+# Succeeds when any skip variable is set and not empty in this process.
+is_skipped_agent() {
+    local name
+    while IFS= read -r name; do
+        [[ "$name" =~ $VARIABLE_NAME_PATTERN ]] || continue
+        [ -n "${!name:-}" ] && return 0
+    done < <(skip_variables)
+    return 1
 }
 
 # Prints one field of a process's status file (Name, PPid, ...).
@@ -177,6 +207,8 @@ session_end() {
 
 main() {
     [ -n "${HC_TERMINAL_ID:-}" ] || return 0
+    # Before the payload, hc or the log: an agent's start shouldn't wait on any of them.
+    is_skipped_agent && return 0
     PAYLOAD=$(cat)
     [ -n "${PAYLOAD//[[:space:]]/}" ] || return 0
     if ! command -v jq >/dev/null; then

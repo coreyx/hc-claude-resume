@@ -55,7 +55,7 @@ Agent orchestrators such as Borg start Claude Code with `claude -p` inside Herdr
 ### Installer
 
 #### [MODIFY] `install.ps1`
-- [ ] **TASK-4:** Add the `-SkipVariables <string[]>` setting.
+- [x] **TASK-4:** Add the `-SkipVariables <string[]>` setting.
   - Add it to `$script:SettingFlags`, and add `skipVariables = @('BORG_AGENT')` to `$script:ConfigDefaults`, so a fresh `config.json` gets it.
   - Given, it replaces the list in `config.json`. `-SkipVariables ''` writes an empty list. A name that isn't a valid variable name stops the install with an error, before anything is changed.
   - After the install, print the list in effect, for example `Skipped agents: when BORG_AGENT is set (change with -SkipVariables)`, or say the skip is off. A `config.json` without the key reports the default.

@@ -1241,13 +1241,13 @@ try {
 
     $output = & $install @()
     Assert-Check 'installer: the backup and snapshot scripts are copied' ((Test-Path -LiteralPath (Join-Path $installDir 'hc-claude-backup.ps1')) -and (Test-Path -LiteralPath (Join-Path $installDir 'hc-claude-snapshot.ps1')))
-    Assert-Check 'installer: a fresh install writes ask and the three defaults' ((& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=10,mode=ask,snapshotMinutes=5') "(got $(& $configText))"
+    Assert-Check 'installer: a fresh install writes ask and the other defaults' ((& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=10,mode=ask,skipVariables=BORG_AGENT,snapshotMinutes=5') "(got $(& $configText))"
     Assert-Check 'installer: it reports the snapshot settings and where backups go' ($output -match 'every 5 minute' -and $output -match 'newest 10' -and $output -match 'for 7 day' -and $output.Contains($userBackups))
 
     $null = & $install @('-SnapshotMinutes', '15')
-    Assert-Check 'installer: -SnapshotMinutes 15 changes only that key' ((& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=10,mode=ask,snapshotMinutes=15') "(got $(& $configText))"
+    Assert-Check 'installer: -SnapshotMinutes 15 changes only that key' ((& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=10,mode=ask,skipVariables=BORG_AGENT,snapshotMinutes=15') "(got $(& $configText))"
     $null = & $install @('-Mode', 'all')
-    Assert-Check 'installer: -Mode all keeps the snapshot settings' ((& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=10,mode=all,snapshotMinutes=15') "(got $(& $configText))"
+    Assert-Check 'installer: -Mode all keeps the snapshot settings' ((& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=10,mode=all,skipVariables=BORG_AGENT,snapshotMinutes=15') "(got $(& $configText))"
 
     # A rerun without flags writes nothing: an extra key and the file's time survive.
     $config = & $readConfig
@@ -1266,7 +1266,7 @@ try {
     $saved = @(Get-ChildItem -LiteralPath $installDir -Filter 'config.json.bak-*')
     Assert-Check 'installer: an unparsable file is backed up and replaced with the defaults plus the flags' (
         $saved.Count -eq 1 -and (Get-Content -LiteralPath $saved[0].FullName -Raw).Trim() -eq '{ not json' -and
-        (& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=3,mode=ask,snapshotMinutes=5' -and $output -match "couldn't be read") "(got $(& $configText))"
+        (& $configText) -eq 'keepDailySnapshots=7,keepSnapshots=3,mode=ask,skipVariables=BORG_AGENT,snapshotMinutes=5' -and $output -match "couldn't be read") "(got $(& $configText))"
 
     $output = & $install @('-Uninstall')
     Assert-Check 'installer: uninstall removes the install folder and leaves the backups' (

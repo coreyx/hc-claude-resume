@@ -9,8 +9,8 @@
       hook that run the installed hc-claude-session.ps1.
     - Adds a marked block to the PowerShell profile that dot-sources the installed
       hc-claude-resume.ps1 when it exists.
-    - Writes the settings to config.json in the install folder: the resume mode and
-      the backup snapshot settings.
+    - Writes the settings to config.json in the install folder: the resume mode, the
+      backup snapshot settings and the skip variables.
 
     Safe to run again: it replaces its own hook entries and profile block instead
     of adding second copies, so re-running also updates an older install. config.json
@@ -37,6 +37,12 @@
     How many of the newest automatic snapshots are kept: 1 to 1000. Default 10.
 .PARAMETER KeepDailySnapshots
     For how many days the last snapshot of each day is also kept: 0 to 365. Default 7.
+.PARAMETER SkipVariables
+    Environment variables that mark a Claude the hook leaves alone, such as an agent
+    orchestrator's agents: when any of them is set and not empty, the hook does
+    nothing. Default BORG_AGENT. Names may be given as a list or comma-separated, and
+    must be plain variable names (letters, digits and _, not starting with a digit).
+    The list given replaces the current one; '' turns the skip off.
 .PARAMETER Uninstall
     Removes the hooks, the profile block and the installed scripts, with config.json,
     instead. Backups in ~/.hc-claude-resume/ are left where they are.
@@ -47,6 +53,8 @@
     pwsh -NoProfile -File install.ps1 -Mode all
 .EXAMPLE
     pwsh -NoProfile -File install.ps1 -SnapshotMinutes 15 -KeepDailySnapshots 30
+.EXAMPLE
+    pwsh -NoProfile -File install.ps1 -SkipVariables BORG_AGENT,MY_AGENT_ID
 .EXAMPLE
     pwsh -NoProfile -File install.ps1 -Uninstall
 #>
@@ -59,15 +67,24 @@ param(
     [ValidateRange(0, 1440)][int]$SnapshotMinutes,
     [ValidateRange(1, 1000)][int]$KeepSnapshots,
     [ValidateRange(0, 365)][int]$KeepDailySnapshots,
+    [AllowEmptyString()][AllowEmptyCollection()][string[]]$SkipVariables,
     [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
-$script:SettingFlags = @('Mode', 'SnapshotMinutes', 'KeepSnapshots', 'KeepDailySnapshots')
+$script:SettingFlags = @('Mode', 'SnapshotMinutes', 'KeepSnapshots', 'KeepDailySnapshots', 'SkipVariables')
 # Kept here because $PSBoundParameters inside a function holds only that function's parameters.
 $script:GivenFlags = @($script:SettingFlags | Where-Object { $PSBoundParameters.ContainsKey($_) })
 if ($Uninstall -and $script:GivenFlags.Count -gt 0) {
     throw 'Settings flags and -Uninstall cannot be used together.'
+}
+# The hook command may hold these names (see Add-HcHookEntries), so only plain ones are allowed.
+$script:VariableNamePattern = '^[A-Za-z_][A-Za-z0-9_]*$'
+# pwsh -File passes "A,B" as one string, so commas split names as well as list items do.
+$script:SkipVariableList = @(@($SkipVariables) -split '[,\s]+' | Where-Object { $_ })
+$badNames = @($script:SkipVariableList | Where-Object { $_ -notmatch $script:VariableNamePattern })
+if ($badNames.Count -gt 0) {
+    throw "-SkipVariables takes plain variable names (letters, digits and _, not starting with a digit), not: $($badNames -join ', ')"
 }
 
 # Identifies this tool's hook commands in settings.json. The hook script's file name
@@ -80,7 +97,7 @@ $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:Scripts = @('hc-claude-session.ps1', 'hc-claude-resume.ps1', 'hc-claude-backup.ps1', 'hc-claude-snapshot.ps1')
 # config.json's keys, with their defaults and allowed ranges. The resume and backup
 # scripts apply the same defaults and ranges when they read the file.
-$script:ConfigDefaults = [ordered]@{ mode = 'ask'; snapshotMinutes = 5; keepSnapshots = 10; keepDailySnapshots = 7 }
+$script:ConfigDefaults = [ordered]@{ mode = 'ask'; snapshotMinutes = 5; keepSnapshots = 10; keepDailySnapshots = 7; skipVariables = @('BORG_AGENT') }
 $script:ConfigRanges = @{ snapshotMinutes = @(0, 1440); keepSnapshots = @(1, 1000); keepDailySnapshots = @(0, 365) }
 
 <#
@@ -279,6 +296,20 @@ function Update-HcConfig {
 
 <#
 .SYNOPSIS
+    Returns the skip variables the hook will use: config.json's skipVariables, or the default when the key is missing.
+.DESCRIPTION
+    Follows the hook's own reading (Get-HcSkipVariables in hc-claude-session.ps1), so
+    what the install reports is what the hook does: names that aren't plain variable
+    names are dropped.
+#>
+function Get-HcSkipSetting {
+    param([Parameter(Mandatory)][System.Collections.IDictionary]$Config)
+    if (-not $Config.Contains('skipVariables')) { return , @($script:ConfigDefaults['skipVariables']) }
+    return , @(@($Config['skipVariables']) | Where-Object { $_ -is [string] -and $_ -match $script:VariableNamePattern })
+}
+
+<#
+.SYNOPSIS
     Describes one snapshot setting as the backup script will use it: the value in the file, or the default and why.
 #>
 function Format-HcSnapshotSetting {
@@ -319,6 +350,7 @@ function Install-HcClaudeResume {
     if ($script:GivenFlags -contains 'SnapshotMinutes') { $changes.snapshotMinutes = $SnapshotMinutes }
     if ($script:GivenFlags -contains 'KeepSnapshots') { $changes.keepSnapshots = $KeepSnapshots }
     if ($script:GivenFlags -contains 'KeepDailySnapshots') { $changes.keepDailySnapshots = $KeepDailySnapshots }
+    if ($script:GivenFlags -contains 'SkipVariables') { $changes.skipVariables = $script:SkipVariableList }
     $update = Update-HcConfig -ConfigPath $configPath -Changes $changes
     if ($update.Replaced) {
         Write-Host "$configPath couldn't be read, so it was saved as $($update.Replaced) and replaced with the defaults"
@@ -334,6 +366,9 @@ function Install-HcClaudeResume {
     $every = if ($minutes -eq '0') { 'off' } else { "at most every $minutes minute(s)" }
     Write-Host "Automatic snapshots: $every; keep the newest $(Format-HcSnapshotSetting -Config $config -Key 'keepSnapshots') and the last of each day for $(Format-HcSnapshotSetting -Config $config -Key 'keepDailySnapshots') day(s). Change them with -SnapshotMinutes, -KeepSnapshots and -KeepDailySnapshots"
     Write-Host "Backups are kept in $(Join-Path $HOME '.hc-claude-resume/backups')"
+    $skip = Get-HcSkipSetting -Config $config
+    $skipText = if ($skip.Count -eq 0) { 'off' } else { "the hook leaves alone a Claude with $($skip -join ' or ') set" }
+    Write-Host "Skipped agents: $skipText. Change them with -SkipVariables"
 }
 
 <#

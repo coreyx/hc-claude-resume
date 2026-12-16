@@ -147,6 +147,41 @@ try {
     Assert-Check 'timing: a skipped run is much faster than the full check' (
         $skipped.Seconds -lt ($full.Seconds / 2) -and -not $skipped.Logged -and $full.Logged) ('(skipped {0:N2}s, full {1:N2}s)' -f $skipped.Seconds, $full.Seconds)
     Write-Host ('      skipped {0:N2}s, full check {1:N2}s' -f $skipped.Seconds, $full.Seconds)
+
+    # --- 3. install.ps1 -SkipVariables, on temp files --------------------------------
+    Write-Host '# install.ps1 -SkipVariables'
+    $installRoot = Join-Path $work 'install'
+    $settingsPath = Join-Path $installRoot 'settings.json'
+    $installDir = Join-Path $installRoot 'hooks'
+    $configPath = Join-Path $installDir 'config.json'
+    $install = {
+        param([string[]]$Extra = @())
+        $out = pwsh -NoProfile -File (Join-Path $repo 'install.ps1') -SettingsPath $settingsPath -ProfilePath (Join-Path $installRoot 'profile.ps1') -InstallDir $installDir @Extra 2>&1 | Out-String
+        @{ Out = $out; ExitCode = $LASTEXITCODE }
+    }
+    $listOf = { @((Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).skipVariables) -join ',' }
+    New-Item -ItemType Directory -Path $installRoot | Out-Null
+    $run = & $install
+    Assert-Check 'install: a fresh install writes skipVariables ["BORG_AGENT"]' ($run.ExitCode -eq 0 -and (& $listOf) -eq 'BORG_AGENT') "(got '$(& $listOf)'; exit $($run.ExitCode))"
+    Assert-Check 'install: the output names the list' ($run.Out -match 'Skipped agents: the hook leaves alone a Claude with BORG_AGENT set') "(out: $($run.Out))"
+    $run = & $install @('-SkipVariables', 'X_ONE,X_TWO')
+    Assert-Check 'install: -SkipVariables replaces the list, comma-separated' ($run.ExitCode -eq 0 -and (& $listOf) -eq 'X_ONE,X_TWO' -and $run.Out -match 'with X_ONE or X_TWO set') "(got '$(& $listOf)')"
+    $run = & $install
+    Assert-Check 'install: a rerun without the flag keeps the list' ((& $listOf) -eq 'X_ONE,X_TWO')
+    $configBefore = Get-Content -LiteralPath $configPath -Raw
+    $settingsBefore = Get-Content -LiteralPath $settingsPath -Raw
+    $run = & $install @('-SkipVariables', 'X_ONE,BAD-NAME')
+    Assert-Check 'install: an invalid name fails, naming it, and changes no file' (
+        $run.ExitCode -ne 0 -and $run.Out -match 'BAD-NAME' -and (Get-Content -LiteralPath $configPath -Raw) -eq $configBefore -and (Get-Content -LiteralPath $settingsPath -Raw) -eq $settingsBefore) "(exit $($run.ExitCode); out: $($run.Out))"
+    $run = & $install @('-SkipVariables', '')
+    $raw = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+    Assert-Check "install: -SkipVariables '' empties the list, and says the skip is off" (
+        $run.ExitCode -eq 0 -and $raw.PSObject.Properties['skipVariables'] -and @($raw.skipVariables).Count -eq 0 -and $run.Out -match 'Skipped agents: off') "(config: $(Get-Content -LiteralPath $configPath -Raw); out: $($run.Out))"
+    $noKey = [ordered]@{ mode = 'ask' }
+    Set-Content -LiteralPath $configPath -Value ($noKey | ConvertTo-Json) -Encoding utf8
+    $run = & $install
+    Assert-Check 'install: a config.json from before the setting reports the default, and is left as it is' (
+        $run.Out -match 'with BORG_AGENT set' -and -not (Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).PSObject.Properties['skipVariables'])
 } finally {
     hc kill $terminalName 2>$null | Out-Null
     for ($i = 0; $i -lt 20; $i++) {

@@ -182,6 +182,82 @@ try {
     $run = & $install
     Assert-Check 'install: a config.json from before the setting reports the default, and is left as it is' (
         $run.Out -match 'with BORG_AGENT set' -and -not (Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).PSObject.Properties['skipVariables'])
+
+    # --- 4. The check in the hook command --------------------------------------------
+    Write-Host '# install.ps1 hook command'
+    $gitExe = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+    $bash = Join-Path (Split-Path -Parent (Split-Path -Parent $gitExe)) 'bin\bash.exe'
+    $ourHooks = {
+        $settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+        @(foreach ($event in 'SessionStart', 'SessionEnd') { @($settings.hooks.$event) | ForEach-Object { $_.hooks } | Where-Object { $_.command -like '*hc-claude-session.ps1*' } })
+    }
+    # A stand-in pwsh: records that the command started it, and exits 0.
+    $fakePwshDir = Join-Path $work 'fake-pwsh'
+    $pwshMarker = Join-Path $work 'pwsh-started.txt'
+    New-Item -ItemType Directory -Path $fakePwshDir | Out-Null
+    [IO.File]::WriteAllText((Join-Path $fakePwshDir 'pwsh'), "#!/bin/sh`necho started > '$($pwshMarker -replace '\\', '/')'`n")
+    $runCommand = {
+        param([string]$Command, [hashtable]$Environment = @{})
+        Remove-Item -LiteralPath $pwshMarker -ErrorAction SilentlyContinue
+        $names = @($Environment.Keys)
+        $saved = @{}
+        foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $Environment[$name]) }
+        try {
+            # Only the stand-in pwsh and the shell's own tools on PATH. The POSIX path is
+            # worked out here, since cygpath would add its own start to the timing.
+            $posixDir = '/' + $fakePwshDir.Substring(0, 1).ToLowerInvariant() + ($fakePwshDir.Substring(2) -replace '\\', '/')
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & $bash -c ('export PATH="{0}:/usr/bin:/bin"; {1}' -f $posixDir, $Command)
+            $clock.Stop()
+            @{ ExitCode = $LASTEXITCODE; Started = (Test-Path -LiteralPath $pwshMarker); Seconds = $clock.Elapsed.TotalSeconds }
+        } finally {
+            foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        }
+    }
+
+    Remove-Item -LiteralPath $configPath
+    $run = & $install
+    $hooksNow = & $ourHooks
+    $expected = '[ -n "${BORG_AGENT:-}" ] || pwsh -NoProfile -ExecutionPolicy Bypass -File "' + ((Join-Path $installDir 'hc-claude-session.ps1') -replace '\\', '/') + '"'
+    Assert-Check 'command: with Git Bash, both hooks check BORG_AGENT before pwsh, with shell bash' (
+        $hooksNow.Count -eq 2 -and @($hooksNow | Where-Object { $_.command -eq $expected -and $_.shell -eq 'bash' }).Count -eq 2 -and $run.Out -match 'before PowerShell starts') "(got $(@($hooksNow | ForEach-Object { $_.command }) -join ' | '))"
+    $null = & $runCommand 'true'  # Git Bash's first start in a while is slow; time a warm one.
+    $result = & $runCommand $expected @{ BORG_AGENT = 'worker-1' }
+    Assert-Check 'command: with BORG_AGENT set, it exits 0 without starting pwsh' ($result.ExitCode -eq 0 -and -not $result.Started) "(exit $($result.ExitCode); started $($result.Started))"
+    # Compared with starting pwsh at the same moment, not a fixed time, since both slow
+    # down together on a busy machine.
+    $pwshStart = (Measure-Command { pwsh -NoProfile -Command 'exit 0' }).TotalSeconds
+    Assert-Check 'command: and takes less time than starting pwsh alone' ($result.Seconds -lt $pwshStart) ('({0:N3}s, pwsh {1:N3}s)' -f $result.Seconds, $pwshStart)
+    Write-Host ('      skipped by the command in {0:N3}s; starting pwsh alone took {1:N3}s' -f $result.Seconds, $pwshStart)
+    $result = & $runCommand $expected @{ BORG_AGENT = $null }
+    Assert-Check 'command: with BORG_AGENT unset, it starts the hook' ($result.ExitCode -eq 0 -and $result.Started)
+    $result = & $runCommand $expected @{ BORG_AGENT = '' }
+    Assert-Check 'command: with BORG_AGENT empty, it starts the hook' ($result.Started)
+
+    $null = & $install @('-SkipVariables', 'HCS_TEST_ONE,HCS_TEST_TWO')
+    $command = @(& $ourHooks)[0].command
+    Assert-Check 'command: a custom list is checked as one test' ($command.StartsWith('[ -n "${HCS_TEST_ONE:-}${HCS_TEST_TWO:-}" ] || pwsh ')) "(got $command)"
+    $result = & $runCommand $command @{ HCS_TEST_TWO = 'x' }
+    Assert-Check 'command: the second name in the list skips' ($result.ExitCode -eq 0 -and -not $result.Started)
+
+    $plain = 'pwsh -NoProfile -ExecutionPolicy Bypass -File "' + ((Join-Path $installDir 'hc-claude-session.ps1') -replace '\\', '/') + '"'
+    $null = & $install @('-SkipVariables', '')
+    $hooksNow = & $ourHooks
+    Assert-Check 'command: with the skip off, the command is as before, with no shell' (
+        $hooksNow.Count -eq 2 -and @($hooksNow | Where-Object { $_.command -eq $plain -and -not $_.PSObject.Properties['shell'] }).Count -eq 2) "(got $(@($hooksNow | ForEach-Object { $_.command }) -join ' | '))"
+
+    $savedGitBash = $env:CLAUDE_CODE_GIT_BASH_PATH
+    try {
+        $env:CLAUDE_CODE_GIT_BASH_PATH = Join-Path $work 'no-such-bash.exe'
+        $run = & $install @('-SkipVariables', 'BORG_AGENT')
+    } finally { $env:CLAUDE_CODE_GIT_BASH_PATH = $savedGitBash }
+    $hooksNow = & $ourHooks
+    Assert-Check 'command: where Claude Code won''t find Git Bash, the command is as before, and the install says so' (
+        @($hooksNow | Where-Object { $_.command -eq $plain -and -not $_.PSObject.Properties['shell'] }).Count -eq 2 -and $run.Out -match 'hook script only') "(out: $($run.Out))"
+
+    $null = & $install
+    $run = & $install @('-Uninstall')
+    Assert-Check 'command: -Uninstall removes the hooks with the check' ($run.ExitCode -eq 0 -and @(& $ourHooks).Count -eq 0)
 } finally {
     hc kill $terminalName 2>$null | Out-Null
     for ($i = 0; $i -lt 20; $i++) {

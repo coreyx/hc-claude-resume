@@ -60,7 +60,7 @@ Agent orchestrators such as Borg start Claude Code with `claude -p` inside Herdr
   - Given, it replaces the list in `config.json`. `-SkipVariables ''` writes an empty list. A name that isn't a valid variable name stops the install with an error, before anything is changed.
   - After the install, print the list in effect, for example `Skipped agents: when BORG_AGENT is set (change with -SkipVariables)`, or say the skip is off. A `config.json` without the key reports the default.
   - Add `-SkipVariables` to the comment-based help, with an example.
-- [ ] **TASK-5:** Only if TASK-1 shows hooks run through bash: put the check in the hook command.
+- [x] **TASK-5:** Only if TASK-1 shows hooks run through bash: put the check in the hook command.
   - `Add-HcHookEntries` gets `-SkipVariables`. With a non-empty list, the command becomes `[ -n "${A:-}${B:-}" ] || pwsh -NoProfile -ExecutionPolicy Bypass -File "<script>"`. With an empty list, it stays as today.
   - `Install-HcClaudeResume` updates `config.json` before writing the hooks, so the command uses the list in effect.
   - The names were validated in TASK-4, so nothing but `[A-Za-z0-9_]` reaches the command.

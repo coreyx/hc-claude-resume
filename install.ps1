@@ -174,24 +174,61 @@ function Remove-HcHookEntries {
 
 <#
 .SYNOPSIS
+    Tells whether Claude Code will find Git Bash to run hook commands with.
+.DESCRIPTION
+    Claude Code runs a hook command with Git Bash on Windows, or with PowerShell when
+    it can't find Git Bash. It looks at CLAUDE_CODE_GIT_BASH_PATH first, then at the
+    Git install that git.exe comes from. This looks the same way, so the bash check in
+    the hook command is written only where bash will run it.
+#>
+function Test-HcGitBash {
+    if ($env:CLAUDE_CODE_GIT_BASH_PATH) { return (Test-Path -LiteralPath $env:CLAUDE_CODE_GIT_BASH_PATH -PathType Leaf) }
+    $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $git) { return $false }
+    # git.exe is in <Git>\cmd or <Git>\bin, and bash.exe in <Git>\bin.
+    $gitRoot = Split-Path -Parent (Split-Path -Parent $git.Source)
+    return (Test-Path -LiteralPath (Join-Path $gitRoot 'bin\bash.exe') -PathType Leaf)
+}
+
+<#
+.SYNOPSIS
     Adds one hc-claude-resume hook group to each of SessionStart and SessionEnd.
 .DESCRIPTION
-    The command uses forward slashes and double quotes so it survives both cmd.exe
-    and a POSIX shell, whichever Claude Code runs hooks with. -NoProfile stops the
-    hook's own pwsh from loading the profile step and trying to resume Claude.
+    The command uses forward slashes and double quotes so it survives both PowerShell
+    and bash, whichever Claude Code runs hooks with. -NoProfile stops the hook's own
+    pwsh from loading the profile step and trying to resume Claude.
+
+    With skip variables and Git Bash, the command first checks the variables in bash,
+    [ -n "${A:-}${B:-}" ] || pwsh ..., so a skipped agent doesn't wait for pwsh to
+    start (about half a second against a few milliseconds). The entry then sets
+    shell: bash, because that check would break the hook under PowerShell. The script
+    checks the same variables again, so a skip still works without this.
+.PARAMETER SkipVariables
+    The skip variables in effect, already checked to be plain variable names, which is
+    what makes it safe to put them in a shell command.
+.PARAMETER GitBash
+    Whether Claude Code will run hooks with Git Bash (Test-HcGitBash).
 #>
 function Add-HcHookEntries {
     param(
         [Parameter(Mandatory)]$Settings,
-        [Parameter(Mandatory)][string]$HookScript
+        [Parameter(Mandatory)][string]$HookScript,
+        [AllowEmptyCollection()][string[]]$SkipVariables = @(),
+        [bool]$GitBash = $false
     )
     $command = 'pwsh -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f ($HookScript -replace '\\', '/')
+    $hook = [ordered]@{ type = 'command'; command = $command; timeout = 10 }
+    if ($SkipVariables.Count -gt 0 -and $GitBash) {
+        $anySet = ($SkipVariables | ForEach-Object { '${' + $_ + ':-}' }) -join ''
+        $hook.command = '[ -n "{0}" ] || {1}' -f $anySet, $command
+        $hook.shell = 'bash'
+    }
     if (-not $Settings.Contains('hooks') -or $Settings['hooks'] -isnot [System.Collections.IDictionary]) {
         $Settings['hooks'] = [ordered]@{}
     }
     $hooks = $Settings['hooks']
     foreach ($event in $script:HookEvents) {
-        $entry = [ordered]@{ hooks = @([ordered]@{ type = 'command'; command = $command; timeout = 10 }) }
+        $entry = [ordered]@{ hooks = @($hook) }
         $hooks[$event] = @(@($hooks[$event] | Where-Object { $null -ne $_ }) + $entry)
     }
 }
@@ -333,17 +370,7 @@ function Install-HcClaudeResume {
     }
     Write-Host "Copied scripts to $InstallDir"
 
-    $backup = Backup-Settings -Path $SettingsPath
-    if ($backup) { Write-Host "Backed up settings to $backup" }
-    $settings = Read-Settings -Path $SettingsPath
-    Remove-HcHookEntries -Settings $settings
-    Add-HcHookEntries -Settings $settings -HookScript (Join-Path $InstallDir 'hc-claude-session.ps1')
-    Write-Settings -Path $SettingsPath -Settings $settings
-    Write-Host "Added SessionStart and SessionEnd hooks to $SettingsPath"
-
-    Install-ProfileBlock -Path $ProfilePath -ResumeScript (Join-Path $InstallDir 'hc-claude-resume.ps1')
-    Write-Host "Added the resume step to $ProfilePath"
-
+    # config.json first: the hook command holds the skip variables in effect.
     $configPath = Join-Path $InstallDir 'config.json'
     $changes = [ordered]@{}
     if ($Mode) { $changes.mode = $Mode.ToLowerInvariant() }
@@ -355,6 +382,19 @@ function Install-HcClaudeResume {
     if ($update.Replaced) {
         Write-Host "$configPath couldn't be read, so it was saved as $($update.Replaced) and replaced with the defaults"
     }
+
+    $backup = Backup-Settings -Path $SettingsPath
+    if ($backup) { Write-Host "Backed up settings to $backup" }
+    $settings = Read-Settings -Path $SettingsPath
+    Remove-HcHookEntries -Settings $settings
+    $gitBash = Test-HcGitBash
+    Add-HcHookEntries -Settings $settings -HookScript (Join-Path $InstallDir 'hc-claude-session.ps1') -SkipVariables (Get-HcSkipSetting -Config $update.Config) -GitBash $gitBash
+    Write-Settings -Path $SettingsPath -Settings $settings
+    Write-Host "Added SessionStart and SessionEnd hooks to $SettingsPath"
+
+    Install-ProfileBlock -Path $ProfilePath -ResumeScript (Join-Path $InstallDir 'hc-claude-resume.ps1')
+    Write-Host "Added the resume step to $ProfilePath"
+
     $config = $update.Config
     $mode = if ($config.Contains('mode')) { [string]$config['mode'] } else { '' }
     if ($mode -in 'off', 'ask', 'all') {
@@ -369,6 +409,11 @@ function Install-HcClaudeResume {
     $skip = Get-HcSkipSetting -Config $config
     $skipText = if ($skip.Count -eq 0) { 'off' } else { "the hook leaves alone a Claude with $($skip -join ' or ') set" }
     Write-Host "Skipped agents: $skipText. Change them with -SkipVariables"
+    if ($skip.Count -gt 0 -and $gitBash) {
+        Write-Host '  Checked in the hook command, before PowerShell starts. After editing skipVariables in config.json by hand, rerun install.ps1 to update the command.'
+    } elseif ($skip.Count -gt 0) {
+        Write-Host "  Checked in the hook script only: Claude Code won't find Git Bash to run the hook command with."
+    }
 }
 
 <#

@@ -33,7 +33,7 @@ Agent orchestrators such as Borg start Claude Code with `claude -p` inside Herdr
 ### Windows hook
 
 #### [MODIFY] `hc-claude-session.ps1`
-- [ ] **TASK-2:** Skip agents by environment variable, first thing after the `HC_TERMINAL_ID` check.
+- [x] **TASK-2:** Skip agents by environment variable, first thing after the `HC_TERMINAL_ID` check.
   - Add `Get-HcSkipVariables -ConfigPath <path>`. It returns `config.json`'s `skipVariables` as a string array.
     - When the file or the key is missing, or the file can't be read, it returns `@('BORG_AGENT')`.
     - An empty array means skip nothing.

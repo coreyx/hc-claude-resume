@@ -17,7 +17,10 @@
     -Export -Auto in a hidden background process, at most once every snapshotMinutes
     from config.json. It never waits for the snapshot.
 
-    Only a Claude started directly in the terminal's root shell is recorded. The
+    Only a Claude started directly in the terminal's root shell is recorded. A Claude
+    whose environment has any of config.json's skipVariables set (BORG_AGENT by
+    default), as an agent orchestrator's agents do, is left alone at once: checking
+    its process tree would take seconds of each agent's start, only to skip it. The
     hook never writes to stdout, because Claude Code adds SessionStart stdout to the
     model's context, and it always exits 0 so it can never block a session.
     Each decision is appended to hook.log beside this script.
@@ -44,6 +47,11 @@ $script:LabelCwd = 'claude.cwd'
 $script:LabelTranscript = 'claude.transcript'
 
 $script:LogPath = Join-Path $PSScriptRoot 'hook.log'
+$script:ConfigPath = Join-Path $PSScriptRoot 'config.json'
+# Used when config.json doesn't say, so installs from before the setting skip Borg's agents too.
+$script:DefaultSkipVariables = @('BORG_AGENT')
+# Names are also written into the bash hook command by install.ps1, so only plain ones count.
+$script:VariableNamePattern = '^[A-Za-z_][A-Za-z0-9_]*$'
 $script:LogMaxLines = 200
 $script:SessionIdPattern = '^[0-9a-fA-F-]{36}$'
 
@@ -64,6 +72,42 @@ function Write-HookLog {
         }
     } catch {
     }
+}
+
+<#
+.SYNOPSIS
+    Returns the names of the environment variables that mark a Claude this hook leaves alone.
+.DESCRIPTION
+    Reads skipVariables from config.json. A missing file or key, or a file that can't
+    be read, gives the default (BORG_AGENT), so the skip holds without a reinstall. An
+    empty list turns the skip off. Names that aren't plain variable names are dropped.
+.PARAMETER ConfigPath
+    The config.json to read.
+#>
+function Get-HcSkipVariables {
+    param([Parameter(Mandatory)][string]$ConfigPath)
+    try {
+        $config = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        return $script:DefaultSkipVariables
+    }
+    if (-not ($config -is [pscustomobject] -and $config.PSObject.Properties['skipVariables'])) { return $script:DefaultSkipVariables }
+    # The comma keeps an empty list a list, rather than $null, when it's returned.
+    return , @(@($config.skipVariables) | Where-Object { $_ -is [string] -and $_ -match $script:VariableNamePattern })
+}
+
+<#
+.SYNOPSIS
+    Tells whether any of the named environment variables is set and not empty in this process.
+.PARAMETER Names
+    The variable names, from Get-HcSkipVariables.
+#>
+function Test-HcSkippedAgent {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][AllowNull()][string[]]$Names)
+    foreach ($name in $Names) {
+        if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($name))) { return $true }
+    }
+    return $false
 }
 
 <#
@@ -259,6 +303,8 @@ function Invoke-SessionEnd {
 
 try {
     if ([string]::IsNullOrWhiteSpace($env:HC_TERMINAL_ID)) { exit 0 }
+    # Before the payload, hc or the log: an agent's start shouldn't wait on any of them.
+    if (Test-HcSkippedAgent -Names (Get-HcSkipVariables -ConfigPath $script:ConfigPath)) { exit 0 }
 
     $payload = Read-HookPayload
     if ($null -eq $payload) { exit 0 }

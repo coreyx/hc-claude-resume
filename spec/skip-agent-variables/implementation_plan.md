@@ -76,7 +76,7 @@ Agent orchestrators such as Borg start Claude Code with `claude -p` inside Herdr
   - **Linux, step 4:** `skipVariables` applies there too, in the same `config.json`.
 
 #### [MODIFY] `CHANGELOG.md`
-- [ ] **TASK-7:** Under `[Unreleased]`, Added: the session hook skips Claude processes with any of the `skipVariables` set (default `BORG_AGENT`), on Windows and Linux, set with `install.ps1 -SkipVariables`. If TASK-5 was done, add that on Windows the check runs before PowerShell starts.
+- [x] **TASK-7:** Under `[Unreleased]`, Added: the session hook skips Claude processes with any of the `skipVariables` set (default `BORG_AGENT`), on Windows and Linux, set with `install.ps1 -SkipVariables`. If TASK-5 was done, add that on Windows the check runs before PowerShell starts.
 
 ## Verification Plan
 

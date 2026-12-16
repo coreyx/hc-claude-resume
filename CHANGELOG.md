@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Backups record each Space's and tab's id. Herdr keeps them when a Space or tab is renamed.
 - `-Import -MatchRenamed` fills a Space that was renamed or moved to another folder since the backup, instead of creating a second copy under its old name. It finds the Space by its id, or, in backups made before ids were recorded, by its terminals and running sessions, and matches renamed tabs by id. The Space keeps its new name and folder, and the preview shows it as `open as '<name>'` or `open in <folder>`. Without the switch, matching is unchanged, and the preview points out an open Space that looks like a renamed one.
+- The session hook leaves alone a Claude whose environment has any of `skipVariables` set (default `BORG_AGENT`), such as an agent orchestrator's agents, on Windows and Linux. It exits before reading the payload or calling `hc`, so a skipped agent's start no longer waits a few seconds for the hook. Set the list with `install.ps1 -SkipVariables`. When Claude Code runs hooks with Git Bash, the installer also puts the check in the hook command, so PowerShell isn't started at all.
 
 ## [0.1.0] - 2026-12-11
 

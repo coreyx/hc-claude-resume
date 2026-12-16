@@ -25,7 +25,7 @@ Agent orchestrators such as Borg start Claude Code with `claude -p` inside Herdr
 ### Checking the hook shell
 
 #### No file change
-- [ ] **TASK-1:** Find out which shell Claude Code runs a `command` hook with on Windows, and whether the hook sees the environment variables of the Claude process that runs it.
+- [x] **TASK-1:** Find out which shell Claude Code runs a `command` hook with on Windows, and whether the hook sees the environment variables of the Claude process that runs it.
   - Read Claude Code's hooks documentation for Windows.
   - Confirm it with one run: `claude -p` with `--settings` pointing at a temp file whose SessionStart hook writes `$0`, `$BASH_VERSION` and `$BORG_AGENT` to a scratch file, started with `BORG_AGENT` set. The temp files live in the session scratchpad and are deleted afterwards.
   - Record the answer in the walkthrough. This decides TASK-5.

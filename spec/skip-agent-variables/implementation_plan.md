@@ -70,7 +70,7 @@ Agent orchestrators such as Borg start Claude Code with `claude -p` inside Herdr
 ### Docs
 
 #### [MODIFY] `README.md`
-- [ ] **TASK-6:** Document the skip.
+- [x] **TASK-6:** Document the skip.
   - **Settings:** `-SkipVariables` and the `skipVariables` key, with the default, how to turn it off, and that skipped agents leave no line in `hook.log`. If TASK-5 was done, say that a hand edit of `config.json` reaches the hook command only after rerunning `install.ps1`.
   - **What gets resumed:** a Claude started by an agent orchestrator that sets one of these variables is never recorded.
   - **Linux, step 4:** `skipVariables` applies there too, in the same `config.json`.

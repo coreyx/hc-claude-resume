@@ -104,6 +104,7 @@ These are skipped on purpose:
 
 - **Claude started in a nested shell** (you typed `pwsh`, then `claude`). Only the pane's root shell is tracked.
 - **Claude started by Claude**, for example a tool running `claude -p`.
+- **Agents started by an orchestrator** such as Borg, which set an environment variable on each agent (`BORG_AGENT` for Borg). The hook leaves any Claude with one of the [`skipVariables`](#settings) set alone at once, so the agent's start doesn't wait for the checks above.
 - **Print mode** (`-p` / `--print`), which has no interactive session to return to.
 - **Subagents**, which aren't sessions of their own.
 - **Shells started by Claude**, which have `CLAUDECODE` set, so a command Claude runs never starts another Claude.
@@ -247,7 +248,7 @@ There's no installer for Linux; these are the steps, for an Ansible role or by h
    # <<< hc-claude-resume <<<
    ```
 
-4. **The mode (optional).** To use a mode other than `ask`, write `~/.claude/hooks/hc-claude-resume/config.json`, for example `{ "mode": "all" }`. The snapshot settings don't apply on Linux.
+4. **The settings (optional).** To use a mode other than `ask`, write `~/.claude/hooks/hc-claude-resume/config.json`, for example `{ "mode": "all" }`. [`skipVariables`](#settings) works there too, with the same default, `["BORG_AGENT"]`. The hook command stays as it is: bash starts in milliseconds, and the script checks the variables before anything else. The snapshot settings don't apply on Linux.
 
 ### Checking it
 
@@ -277,12 +278,21 @@ The settings are kept in `config.json` in `~/.claude/hooks/hc-claude-resume/`. C
 | `snapshotMinutes` | `5` | 0 to 1440 | `-SnapshotMinutes` | How often, at most, an automatic snapshot is taken. `0` turns automatic snapshots off. |
 | `keepSnapshots` | `10` | 1 to 1000 | `-KeepSnapshots` | How many of the newest automatic snapshots are kept. |
 | `keepDailySnapshots` | `7` | 0 to 365 | `-KeepDailySnapshots` | For how many days the last snapshot of each day is also kept. |
+| `skipVariables` | `["BORG_AGENT"]` | variable names | `-SkipVariables` | Environment variables that mark a Claude the hook leaves alone, such as an orchestrator's agents. `[]` turns this off. |
 
 For example:
 
 ```json
-{ "mode": "ask", "snapshotMinutes": 5, "keepSnapshots": 10, "keepDailySnapshots": 7 }
+{ "mode": "ask", "snapshotMinutes": 5, "keepSnapshots": 10, "keepDailySnapshots": 7, "skipVariables": ["BORG_AGENT"] }
 ```
+
+**Skip variables.** When any of the `skipVariables` is set to something other than an empty string in a Claude's environment, the hook does nothing for it: it isn't recorded or resumed, no snapshot is started, and nothing is written to `hook.log`, which would otherwise fill up with agent starts. Borg, for example, starts its agents with `claude -p` inside a pane. The hook would skip them anyway, but only after a check that takes a few seconds of each agent's start. Give the installer the full list, as a list or comma-separated; it replaces the current one, and `-SkipVariables ''` turns the skip off:
+
+```powershell
+pwsh -NoProfile -File install.ps1 -SkipVariables BORG_AGENT,MY_AGENT_ID
+```
+
+Names must be plain variable names: letters, digits and `_`, not starting with a digit. When Claude Code runs hooks with Git Bash, as it does when Git for Windows is installed, the installer also puts the check in the hook command in `settings.json`, so a skipped agent doesn't even wait for PowerShell to start. That copy is written by the installer, so after editing `skipVariables` in `config.json` by hand, run the installer again. The installer says where the check runs.
 
 A missing key takes its default. A value that isn't valid takes its default too, with a one-line warning: from the pane for `mode`, and in `hook.log` for the snapshot settings. If the installer finds a `config.json` it can't read, it saves it as `config.json.bak-<timestamp>` and writes a fresh one.
 
@@ -311,7 +321,7 @@ herdr-core names each terminal by an address such as `t25`, which the Herdr app 
 
 ## Troubleshooting
 
-The hook appends one line per decision to `hook.log` next to the installed hook, in `~/.claude/hooks/hc-claude-resume/`. It keeps the last 200 lines. Each line names the terminal and says whether the session was labeled, skipped (and why) or cleared, and whether a snapshot was started. Automatic snapshots add lines marked `[backup]`. Snapshots started by a pane's shell aren't logged when they start, only when they write something.
+The hook appends one line per decision to `hook.log` next to the installed hook, in `~/.claude/hooks/hc-claude-resume/`. It keeps the last 200 lines. Each line names the terminal and says whether the session was labeled, skipped (and why) or cleared, and whether a snapshot was started. A Claude with one of the [`skipVariables`](#settings) set leaves no line. Automatic snapshots add lines marked `[backup]`. Snapshots started by a pane's shell aren't logged when they start, only when they write something.
 
 The hook always exits successfully and prints nothing, so it can't block or change a Claude session. If the profile step fails, it prints one line starting with `hc-claude-resume:` and leaves the shell working.
 
@@ -322,6 +332,12 @@ pwsh -NoProfile -File scratch/test_hc_claude_resume.ps1
 ```
 
 The script needs `hc` on `PATH` and a running herdr-core. It creates and removes a throwaway terminal named `hcr-test`, and it works only on temp copies of the settings and profile.
+
+```powershell
+pwsh -NoProfile -File scratch/test_skip_agent_variables.ps1
+```
+
+The skip-variable checks need the same, with Git for Windows for the hook-command checks. They create and remove a throwaway terminal named `hcs-test-<id>`, and run the installer only against temp files.
 
 ```powershell
 pwsh -NoProfile -File scratch/test_hc_claude_backup.ps1

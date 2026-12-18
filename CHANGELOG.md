@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
 ### Added
 - Backups record each Space's and tab's id. Herdr keeps them when a Space or tab is renamed.
 - `-Import -MatchRenamed` fills a Space that was renamed or moved to another folder since the backup, instead of creating a second copy under its old name. It finds the Space by its id, or, in backups made before ids were recorded, by its terminals and running sessions, and matches renamed tabs by id. The Space keeps its new name and folder, and the preview shows it as `open as '<name>'` or `open in <folder>`. Without the switch, matching is unchanged, and the preview points out an open Space that looks like a renamed one.
@@ -52,5 +54,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A session whose Claude ran commands in a subfolder resumes in the session's folder, not the subfolder.
 - The hook no longer records the transcript path (`claude.transcript`), which could go stale after `/cd` or name a file that never existed. It blanks the label instead.
 
-[Unreleased]: https://github.com/coreyx/hc-claude-resume/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/coreyx/hc-claude-resume/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/coreyx/hc-claude-resume/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/coreyx/hc-claude-resume/releases/tag/v0.1.0

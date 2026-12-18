@@ -1,5 +1,23 @@
 # Release Notes
 
+## 0.2.0 (2026-12-18)
+
+Restores now find Spaces you've renamed since the backup, and agents started by an orchestrator such as Borg no longer wait on the resume hook.
+
+### Restore into renamed Spaces with `-MatchRenamed`
+
+Until now, a restore matched open Spaces only by name, folder and machine. A Space you'd renamed, or moved to another folder, since the backup counted as missing, so the import built a second copy under the old name. Backups now record each Space's and tab's id, which Herdr keeps through a rename. Add `-MatchRenamed` to the import, and it finds those Spaces and fills in only what they're missing. Backups made before this release, which have no ids, are matched by the terminals and sessions still running in the Space. The Space keeps its new name and folder, and the preview says so, as in `open as 'api-v2'`.
+
+Without the switch, a restore matches Spaces exactly as before. The preview now points it out when an open Space looks like a renamed one: `(open as '<name>'? add -MatchRenamed to fill it instead)`.
+
+### Agents from orchestrators are skipped at once
+
+Tools that start their own Claude agents with `claude -p` inside a Herdr pane ran the session hook too. The hook never recorded those agents, but it took about five seconds of each agent's start to decide that. It now leaves alone any Claude whose environment has one of a list of variables set, `BORG_AGENT` by default. With Git for Windows installed, the check runs in the hook command itself, so PowerShell isn't started for those agents at all. Change the list with `install.ps1 -SkipVariables`. Rerun `install.ps1` after updating, so the hook command gets the check. The Linux hook skips the same agents.
+
+### Install
+
+Update by running `pwsh -NoProfile -File install.ps1` again from the repository, which keeps your settings. On Linux, use the `hc-claude-resume-linux-0.2.0.tar.gz` asset and check it against `SHA256SUMS`, as before. Tested with herdr-core 0.1.22 and herdr-app 0.1.18.
+
 ## 0.1.0 (2026-12-11)
 
 The first release. hc-claude-resume brings your Claude Code sessions back in [Herdr](https://herdr.dev) panes after herdr-core is stopped and started again, or after a reboot, and keeps backups of your Spaces so you can restore them when that isn't enough.
